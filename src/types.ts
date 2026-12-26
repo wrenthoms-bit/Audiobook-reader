@@ -5,6 +5,7 @@ export type {
   BookCharacter,
   Chapter,
   Paragraph,
+  SoundCue,
   Soundscape,
   VoiceName,
 } from '../shared/bookConfig';
@@ -15,6 +16,8 @@ export interface AmbientSettings {
   analogTapeWarmth: number;
   voiceVolume: number;
   playbackRate: number;
+  /** Level of the one-shot sound effects a book places in its text */
+  effectsVolume: number;
   /** Narrator voice; characters use the voices assigned in the book config */
   selectedVoice: VoiceName;
   /** Tone preset id, or BOOK_TONE_ID for the book's own tone prompt */

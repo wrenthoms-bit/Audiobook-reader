@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { BookConfig, Chapter, Paragraph, AmbientSettings, VoiceName } from '../types';
-import { resolveTonePrompt, speechParts, toneLabel } from '../../shared/bookConfig';
-import { atmosphericEngine, AmbientSegment } from '../utils/ambientEngine';
+import { BookConfig, Chapter, AmbientSettings } from '../types';
+import { resolveTonePrompt, toneLabel } from '../../shared/bookConfig';
+import { atmosphericEngine } from '../utils/ambientEngine';
 import { synthesizeNarrationAudio } from '../utils/ttsClient';
-import { audioBufferToWavBlob, audioBufferToMp3Blob, concatAudioBuffersWithOffsets, normalizeBuffersToMatchLoudness } from '../utils/audioUtils';
+import { audioBufferToWavBlob, audioBufferToMp3Blob, concatAudioBuffersWithOffsets, computeRms, normalizeBuffersToMatchLoudness } from '../utils/audioUtils';
+import { NarrationRun, NarrationTrack, chapterRuns, joinTracks, runToTrack, scoreTrack } from '../utils/narrationTrack';
 import { Download, X, Music, CheckCircle2, Loader2, Sparkles, Disc } from 'lucide-react';
 
 type ExportFormat = 'wav' | 'mp3';
+type ExportScope = 'current' | 'chapters' | 'full';
 
 // How many times to wait out a Gemini rate limit before stopping an export
 const MAX_QUOTA_RETRIES = 5;
@@ -26,7 +28,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   currentChapter,
   settings,
 }) => {
-  const [exportScope, setExportScope] = useState<'current' | 'full'>('current');
+  const [exportScope, setExportScope] = useState<ExportScope>('current');
   const [exportFormat, setExportFormat] = useState<ExportFormat>('mp3');
   const [includeTitle, setIncludeTitle] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
@@ -40,7 +42,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   if (!isOpen) return null;
 
   const chapters = book.chapters;
-  const tonePrompt = resolveTonePrompt(settings.tonePrompt, book);
+  const totalMinutes = Math.round(chapters.reduce((sum, ch) => sum + ch.estimatedDurationSeconds, 0) / 60);
   // Short spoken introduction: the book title, then its subtitle or author
   const endSentence = (value: string) => (/[.!?]$/.test(value) ? value : `${value}.`);
   const titleIntroText = [book.title, book.subtitle || (book.author ? `By ${book.author}` : '')]
@@ -70,6 +72,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleFormatChange = async (format: ExportFormat) => {
     setExportFormat(format);
+    // A zip of chapters is not kept around as audio, so it has to be rendered again
+    if (!masteredBuffer) setDownloadUrl(null);
     if (masteredBuffer) {
       setIsExporting(true);
       try {
@@ -89,19 +93,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setMasteredBuffer(null);
 
     try {
-      let speechBuffer: AudioBuffer;
-      let baseName: string;
-      let extraPadding = 3;
-      let ambientSegments: AmbientSegment[];
-
       // Synthesizes a run of same-voice paragraphs as one TTS call. If the API fails to
       // return audio for the whole group (this happens occasionally for long
       // text — it's not quota exhaustion, since later chapters still succeed),
       // bisect the group and retry each half, isolating the failure to the
       // smallest possible section instead of losing the whole chapter to a
       // multi-minute placeholder drone.
-      const synthesizeTextGroup = async (paragraphs: Paragraph[], voice: VoiceName, label: string): Promise<AudioBuffer> => {
-        const text = paragraphs.map((p) => p.text).join('\n\n');
+      const synthesizeTextGroup = async (
+        pieces: string[],
+        { voice, tonePrompt }: Pick<NarrationRun, 'voice' | 'tonePrompt'>,
+        label: string
+      ): Promise<AudioBuffer> => {
+        const text = pieces.join('\n\n');
 
         // When the API rate limit is hit, wait it out and retry rather than
         // giving up on real narration for the rest of the book.
@@ -126,11 +129,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           );
         }
 
-        if (paragraphs.length > 1) {
+        if (pieces.length > 1) {
           setProgressText(`Retrying ${label} in smaller sections after a synthesis hiccup...`);
-          const mid = Math.ceil(paragraphs.length / 2);
-          const firstBuffer = await synthesizeTextGroup(paragraphs.slice(0, mid), voice, label);
-          const secondBuffer = await synthesizeTextGroup(paragraphs.slice(mid), voice, label);
+          const mid = Math.ceil(pieces.length / 2);
+          const firstBuffer = await synthesizeTextGroup(pieces.slice(0, mid), { voice, tonePrompt }, label);
+          const secondBuffer = await synthesizeTextGroup(pieces.slice(mid), { voice, tonePrompt }, label);
           const { buffer } = await concatAudioBuffersWithOffsets([firstBuffer, secondBuffer], 0.35, 44100);
           return buffer;
         }
@@ -142,95 +145,75 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         );
       };
 
-      const synthesizeChapter = async (chapter: Chapter, label: string): Promise<AudioBuffer> => {
-        const titleParagraph: Paragraph = {
-          id: `${chapter.id}-title`,
-          text: chapter.subtitle ? `${chapter.title}: ${chapter.subtitle}` : chapter.title,
-        };
-
-        // Batch consecutive text that shares a voice, so character dialogue
-        // is rendered in the voice assigned in the book config.
-        const runs: { voice: VoiceName; paragraphs: Paragraph[] }[] = [];
-        for (const paragraph of [titleParagraph, ...chapter.paragraphs]) {
-          speechParts(book, paragraph, settings.selectedVoice).forEach((part, partIdx) => {
-            const piece: Paragraph = { id: `${paragraph.id}-${partIdx}`, text: part.text };
-            const lastRun = runs[runs.length - 1];
-            if (lastRun && lastRun.voice === part.voice) {
-              lastRun.paragraphs.push(piece);
-            } else {
-              runs.push({ voice: part.voice, paragraphs: [piece] });
-            }
-          });
+      const synthesizeChapter = async (chapter: Chapter, label: string): Promise<NarrationTrack> => {
+        const runs = chapterRuns(book, chapter, settings.selectedVoice, settings.tonePrompt);
+        const tracks: NarrationTrack[] = [];
+        for (const [i, run] of runs.entries()) {
+          setProgressText(`Synthesizing narration for ${label} (part ${i + 1} of ${runs.length})...`);
+          tracks.push(runToTrack(run, await synthesizeTextGroup(run.pieces, run, label)));
         }
+        // A new paragraph gets a fuller pause than a change of voice within one
+        return joinTracks(tracks, runs.slice(1).map((run) => (run.startsParagraph ? 0.45 : 0.2)));
+      };
 
-        const runBuffers: AudioBuffer[] = [];
-        for (const run of runs) {
-          runBuffers.push(await synthesizeTextGroup(run.paragraphs, run.voice, label));
-        }
-        if (runBuffers.length === 1) return runBuffers[0];
-        const { buffer } = await concatAudioBuffersWithOffsets(runBuffers, 0.2, 44100);
-        return buffer;
+      const master = (track: NarrationTrack, extraPadding: number): Promise<AudioBuffer> => {
+        const { ambientSegments, cues } = scoreTrack(track, track.buffer.duration + extraPadding);
+        return atmosphericEngine.renderMasterAudiobookBuffer(track.buffer, settings, ambientSegments, extraPadding, cues);
       };
 
       // Optional book title read by the narrator before the first chapter
-      let titleBuffer: AudioBuffer | null = null;
+      const intro: NarrationTrack[] = [];
       if (includeTitle) {
         setProgressText('Synthesizing the book title...');
-        titleBuffer = await synthesizeTextGroup(
-          [{ id: 'book-title', text: titleIntroText }],
-          settings.selectedVoice,
-          'the book title'
-        );
+        const narrator = { voice: settings.selectedVoice, tonePrompt: resolveTonePrompt(settings.tonePrompt, book) };
+        const buffer = await synthesizeTextGroup([titleIntroText], narrator, 'the book title');
+        intro.push({ buffer, cues: [], scenes: [] });
       }
 
+      if (exportScope === 'chapters') {
+        // One file per chapter, each mastered and encoded before the next is
+        // started, so a long book never has to fit in memory as raw audio.
+        const { default: JSZip } = await import('jszip');
+        const zip = new JSZip();
+        let targetRms: number | undefined;
+        for (const [i, chapter] of chapters.entries()) {
+          const label = `Chapter ${chapter.id}`;
+          const track = await synthesizeChapter(chapter, label);
+          targetRms ??= computeRms(track.buffer);
+          normalizeBuffersToMatchLoudness([track.buffer], targetRms);
+          setProgressText(`Mastering ${label} (${i + 1} of ${chapters.length})...`);
+          const rendered = await master(i === 0 ? await joinTracks([...intro, track], 1.4) : track, 3);
+          const blob =
+            exportFormat === 'mp3' ? await audioBufferToMp3Blob(rendered) : audioBufferToWavBlob(rendered);
+          zip.file(`${String(i + 1).padStart(2, '0')}_${fileSafe(chapter.title)}.${exportFormat}`, blob);
+        }
+        setProgressText('Packing the chapters into a zip...');
+        setDownloadUrl(URL.createObjectURL(await zip.generateAsync({ type: 'blob' })));
+        setDownloadFileName(`${fileSafe(book.title)}_Chapters.zip`);
+        setProgressText(`${chapters.length} chapter files ready.`);
+        return;
+      }
+
+      let track: NarrationTrack;
+      let baseName: string;
       if (exportScope === 'current') {
-        setProgressText(`Synthesizing narration for ${currentChapter.title}...`);
-        speechBuffer = await synthesizeChapter(currentChapter, currentChapter.title);
-        if (titleBuffer) {
-          const { buffer } = await concatAudioBuffersWithOffsets([titleBuffer, speechBuffer], 1.4, 44100);
-          speechBuffer = buffer;
-        }
-
+        track = await joinTracks([...intro, await synthesizeChapter(currentChapter, currentChapter.title)], 1.4);
         baseName = `${fileSafe(book.title)}_${fileSafe(currentChapter.title)}_Master`;
-        const totalDuration = speechBuffer.duration + extraPadding;
-        ambientSegments = [
-          { preset: currentChapter.soundscape, startTime: 0.8, duration: Math.max(0.5, totalDuration - 0.8) },
-        ];
       } else {
-        // Full Audiobook: synthesize each chapter individually so its own
-        // scene soundscape can be scored accurately across the timeline.
-        const chapterBuffers: AudioBuffer[] = [];
-        for (let i = 0; i < chapters.length; i++) {
-          const ch = chapters[i];
-          setProgressText(`Synthesizing narration for Chapter ${ch.id}: ${ch.title} (${i + 1}/${chapters.length})...`);
-          chapterBuffers.push(await synthesizeChapter(ch, `Chapter ${ch.id}`));
+        const tracks = [...intro];
+        for (const chapter of chapters) {
+          tracks.push(await synthesizeChapter(chapter, `Chapter ${chapter.id} of ${chapters.length}`));
         }
-
-        // The title read, when included, sits ahead of the first chapter
-        const introCount = titleBuffer ? 1 : 0;
-        const speechBuffers = titleBuffer ? [titleBuffer, ...chapterBuffers] : chapterBuffers;
-
         setProgressText('Leveling narration loudness across chapters...');
-        normalizeBuffersToMatchLoudness(speechBuffers);
+        normalizeBuffersToMatchLoudness(tracks.map((t) => t.buffer));
 
         setProgressText('Assembling chapters into a continuous narrative...');
-        const { buffer: combinedSpeech, offsets } = await concatAudioBuffersWithOffsets(speechBuffers, 1.4, 44100);
-
-        extraPadding = 5;
-        speechBuffer = combinedSpeech;
+        track = await joinTracks(tracks, 1.4);
         baseName = `${fileSafe(book.title)}_Complete_Audiobook_Master`;
-
-        const totalDuration = combinedSpeech.duration + extraPadding;
-        ambientSegments = chapters.map((ch, i) => {
-          // The first chapter's soundscape also plays under the title read
-          const start = i === 0 ? 0.8 : offsets[i + introCount] + 0.8;
-          const end = i < chapters.length - 1 ? offsets[i + 1 + introCount] + 0.8 : totalDuration;
-          return { preset: ch.soundscape, startTime: start, duration: Math.max(0.5, end - start) };
-        });
       }
 
-      setProgressText('Mastering studio audio: scoring each scene\'s soundscape & analog tape warmth...');
-      const renderedBuffer = await atmosphericEngine.renderMasterAudiobookBuffer(speechBuffer, settings, ambientSegments, extraPadding);
+      setProgressText('Mastering studio audio: soundscapes, sound effects & analog tape warmth...');
+      const renderedBuffer = await master(track, exportScope === 'current' ? 3 : 5);
 
       setMasteredBuffer(renderedBuffer);
       setMasteredBaseName(baseName);
@@ -249,7 +232,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
       <div
         id="export-audiobook-modal"
-        className="w-full max-w-md glass-panel rounded-2xl border border-white/15 shadow-2xl p-6 sm:p-7 space-y-5 text-white backdrop-blur-2xl"
+        className="w-full max-w-md glass-panel rounded-2xl border border-white/15 shadow-2xl p-6 sm:p-7 space-y-5 max-h-[90vh] overflow-y-auto text-white backdrop-blur-2xl"
       >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-white/10">
@@ -279,39 +262,39 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           <label className="block text-[11px] font-mono-code uppercase tracking-widest text-white/50">
             Export Scope
           </label>
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              onClick={() => {
-                setExportScope('current');
-                setDownloadUrl(null);
-                setMasteredBuffer(null);
-              }}
-              className={`p-3 rounded-xl border text-left transition backdrop-blur-md ${
-                exportScope === 'current'
-                  ? 'bg-[#ff4e00]/20 border-[#ff4e00]/50 text-white shadow-lg shadow-orange-950/20'
-                  : 'glass-panel-subtle border-white/10 text-white/60 hover:text-white hover:border-white/20'
-              }`}
-            >
-              <div className="text-xs font-semibold text-white">{currentChapter.title}</div>
-              <div className="text-[11px] text-white/50 font-serif italic truncate">{currentChapter.subtitle}</div>
-            </button>
-
-            <button
-              onClick={() => {
-                setExportScope('full');
-                setDownloadUrl(null);
-                setMasteredBuffer(null);
-              }}
-              className={`p-3 rounded-xl border text-left transition backdrop-blur-md ${
-                exportScope === 'full'
-                  ? 'bg-[#ff4e00]/20 border-[#ff4e00]/50 text-white shadow-lg shadow-orange-950/20'
-                  : 'glass-panel-subtle border-white/10 text-white/60 hover:text-white hover:border-white/20'
-              }`}
-            >
-              <div className="text-xs font-semibold text-white">Complete Book</div>
-              <div className="text-[11px] text-white/50 font-serif italic">All {chapters.length} {chapters.length === 1 ? 'Chapter' : 'Chapters'} Mastered</div>
-            </button>
+          <div className="grid grid-cols-3 gap-2.5">
+            {(
+              [
+                ['current', 'This Chapter', currentChapter.title],
+                ['chapters', 'Every Chapter', `${chapters.length} separate files, zipped`],
+                ['full', 'Complete Book', 'One continuous file'],
+              ] as [ExportScope, string, string][]
+            ).map(([scope, label, detail]) => (
+              <button
+                key={scope}
+                disabled={isExporting}
+                onClick={() => {
+                  setExportScope(scope);
+                  setDownloadUrl(null);
+                  setMasteredBuffer(null);
+                }}
+                className={`p-3 rounded-xl border text-left transition backdrop-blur-md disabled:opacity-50 ${
+                  exportScope === scope
+                    ? 'bg-[#ff4e00]/20 border-[#ff4e00]/50 text-white shadow-lg shadow-orange-950/20'
+                    : 'glass-panel-subtle border-white/10 text-white/60 hover:text-white hover:border-white/20'
+                }`}
+              >
+                <div className="text-xs font-semibold text-white">{label}</div>
+                <div className="text-[11px] text-white/50 font-serif italic line-clamp-2">{detail}</div>
+              </button>
+            ))}
           </div>
+          {exportScope === 'full' && totalMinutes > 30 && (
+            <p className="text-[11px] text-amber-200/80">
+              This book runs about {totalMinutes} minutes. Every Chapter is safer: one long file needs several
+              gigabytes of memory.
+            </p>
+          )}
         </div>
 
         {/* Title Read Option */}
@@ -386,7 +369,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <span className="text-orange-400 font-medium capitalize">
               {exportScope === 'current'
                 ? currentChapter.soundscape.replace('-', ' ')
-                : 'Multi-Scene (per chapter)'}
+                : 'Multi-Scene'}
             </span>
           </div>
           <div className="flex justify-between">
@@ -411,14 +394,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         <div className="pt-2 border-t border-white/10">
           {downloadUrl ? (
             <div className="space-y-3">
-              <audio controls src={downloadUrl} className="w-full h-8" />
+              {exportScope !== 'chapters' && <audio controls src={downloadUrl} className="w-full h-8" />}
               <a
                 href={downloadUrl}
                 download={downloadFileName}
                 className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-bold text-xs font-mono-code uppercase tracking-wider rounded-xl transition shadow-lg shadow-emerald-950/40"
               >
                 <Download className="w-4 h-4" />
-                Download {exportFormat.toUpperCase()} File
+                Download {exportScope === 'chapters' ? 'Zip' : `${exportFormat.toUpperCase()} File`}
               </a>
             </div>
           ) : (
@@ -435,7 +418,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  Render & Master Audiobook WAV
+                  Render & Master Audiobook
                 </>
               )}
             </button>

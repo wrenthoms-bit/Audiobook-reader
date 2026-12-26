@@ -90,6 +90,8 @@ export async function audioBufferToMp3Blob(buffer: AudioBuffer): Promise<Blob> {
       ? encoder.encodeBuffer(leftChunk, right.subarray(i, i + blockSize))
       : encoder.encodeBuffer(leftChunk);
     if (mp3buf.length > 0) chunks.push(new Uint8Array(mp3buf));
+    // Let the page breathe: a long chapter takes many seconds to encode
+    if ((i / blockSize) % 400 === 399) await new Promise((resolve) => setTimeout(resolve));
   }
 
   const finalBuf = encoder.flush();
@@ -115,7 +117,7 @@ export async function resampleAudioBuffer(buffer: AudioBuffer, targetSampleRate:
   return offlineCtx.startRendering();
 }
 
-function computeRms(buffer: AudioBuffer): number {
+export function computeRms(buffer: AudioBuffer): number {
   const data = buffer.getChannelData(0);
   let sumSquares = 0;
   for (let i = 0; i < data.length; i++) sumSquares += data[i] * data[i];
@@ -126,15 +128,16 @@ function computeRms(buffer: AudioBuffer): number {
  * Levels a set of independently-synthesized narration buffers (e.g. one TTS
  * call per chapter) to a common loudness in-place, so chapter boundaries
  * don't have an audible volume jump caused by per-request normalization
- * differences in the TTS engine. Mutates and returns the same buffers.
+ * differences in the TTS engine. Aims for the median loudness unless given a
+ * fixed target. Mutates and returns the same buffers.
  */
-export function normalizeBuffersToMatchLoudness(buffers: AudioBuffer[]): AudioBuffer[] {
+export function normalizeBuffersToMatchLoudness(buffers: AudioBuffer[], fixedTargetRms?: number): AudioBuffer[] {
   const rmsValues = buffers.map(computeRms);
   const audibleRms = rmsValues.filter((v) => v > 0.0001);
   if (audibleRms.length === 0) return buffers;
 
   const sorted = [...audibleRms].sort((a, b) => a - b);
-  const targetRms = sorted[Math.floor(sorted.length / 2)];
+  const targetRms = fixedTargetRms ?? sorted[Math.floor(sorted.length / 2)];
 
   buffers.forEach((buffer, idx) => {
     const rms = rmsValues[idx];
@@ -167,19 +170,21 @@ export function normalizeBuffersToMatchLoudness(buffers: AudioBuffer[]): AudioBu
  */
 export async function concatAudioBuffersWithOffsets(
   buffers: AudioBuffer[],
-  gapSeconds = 1.4,
+  gapSeconds: number | number[] = 1.4,
   targetSampleRate = 44100
 ): Promise<{ buffer: AudioBuffer; offsets: number[] }> {
   const resampled = await Promise.all(buffers.map((b) => resampleAudioBuffer(b, targetSampleRate)));
   const numChannels = Math.max(1, ...resampled.map((b) => b.numberOfChannels));
-  const gapFrames = Math.round(gapSeconds * targetSampleRate);
+  // gapFrames(i) is the silence between buffer i and buffer i + 1
+  const gapFrames = (i: number) =>
+    Math.round((Array.isArray(gapSeconds) ? gapSeconds[i] : gapSeconds) * targetSampleRate);
 
   let totalFrames = 0;
   const offsets: number[] = [];
   resampled.forEach((b, i) => {
     offsets.push(totalFrames / targetSampleRate);
     totalFrames += b.length;
-    if (i < resampled.length - 1) totalFrames += gapFrames;
+    if (i < resampled.length - 1) totalFrames += gapFrames(i);
   });
 
   const result = new AudioBuffer({ length: totalFrames, numberOfChannels: numChannels, sampleRate: targetSampleRate });
@@ -190,7 +195,7 @@ export async function concatAudioBuffersWithOffsets(
       result.getChannelData(c).set(channelData, cursor);
     }
     cursor += b.length;
-    if (i < resampled.length - 1) cursor += gapFrames;
+    if (i < resampled.length - 1) cursor += gapFrames(i);
   });
 
   return { buffer: result, offsets };

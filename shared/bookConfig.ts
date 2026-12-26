@@ -45,8 +45,22 @@ export const VOICES = Object.keys(VOICE_DESCRIPTIONS) as VoiceName[];
 export const DEFAULT_VOICE: VoiceName = 'Charon';
 
 // Procedural ambient soundscapes, named by mood rather than by story location
-export const SOUNDSCAPES = ['rain', 'city-night', 'room-tone', 'electrical-hum', 'office'] as const;
+export const SOUNDSCAPES = [
+  'rain',
+  'city-night',
+  'room-tone',
+  'electrical-hum',
+  'office',
+  'deep-space',
+  'shelter',
+  're-entry',
+  'campfire',
+] as const;
 export type Soundscape = (typeof SOUNDSCAPES)[number];
+
+// Used when nothing is known about a chapter's setting. The rest only suit
+// particular scenes, so they are never picked at random.
+export const GENERIC_SOUNDSCAPES: Soundscape[] = ['rain', 'city-night', 'room-tone', 'electrical-hum', 'office'];
 
 export const SOUNDSCAPE_DESCRIPTIONS: Record<Soundscape, string> = {
   rain: 'Layered gentle rain on asphalt and subtle analog room tone.',
@@ -54,9 +68,31 @@ export const SOUNDSCAPE_DESCRIPTIONS: Record<Soundscape, string> = {
   'room-tone': 'A barely-there room presence, quiet and still.',
   'electrical-hum': 'Low electrical hum with a slow tremolo and rare crackles.',
   office: 'Fluorescent buzz, distant HVAC drone, and occasional keyboard clacks.',
+  'deep-space': 'A vast, slow drone with a faint breath of cosmic static.',
+  shelter: 'A sealed concrete room: muffled rumble and a struggling air scrubber.',
+  're-entry': 'The buffeting roar of falling through an atmosphere.',
+  campfire: 'Low embers, small crackles, and night wind through long grass.',
 };
 
 export const DEFAULT_SOUNDSCAPE: Soundscape = 'rain';
+
+// Procedural one-shot sound effects a book can place at a point in its text
+export const SOUND_EFFECT_DESCRIPTIONS = {
+  'star-collapse': 'A deep swell and wash of light',
+  'machine-hum': 'An old compressor labouring, then fading',
+  'hummed-lullaby': 'A few off-key bars hummed low in the chest',
+  'signal-pulse': 'Soft, steady terminal blips',
+  'distant-rumble': 'A groan rolling through rock',
+  'static-burst': 'A feed collapsing into static',
+  'glass-shimmer': 'Thin glass fracturing',
+  'power-down': 'A system winding down',
+  'engine-swell': 'A great engine turning over',
+  'resonant-om': 'A low, choral resonance',
+  'soft-release': 'An airy exhale, dissolving upward',
+  heartbeat: 'A few quiet heartbeats',
+  'ceramic-tap': 'A mug touched to a table',
+} as const;
+export type SoundEffect = keyof typeof SOUND_EFFECT_DESCRIPTIONS;
 
 // Soundscape ids used before presets were renamed to generic moods
 const LEGACY_SOUNDSCAPES: Record<string, Soundscape> = {
@@ -116,12 +152,32 @@ export interface Paragraph {
   /** 'narrator', a character id/name from the book's characters, or any other label */
   speaker?: string;
   isQuote?: boolean;
+  scene?: Scene;
+  cues?: SoundCue[];
+}
+
+/** A sound effect placed within a paragraph (or within one spoken part of it). */
+export interface SoundCue {
+  sound: SoundEffect;
+  /** How far through the text it starts: 0 is the beginning, 1 the end */
+  at: number;
+  /** 0 to 1, relative to the effects level in the mixer */
+  volume: number;
+}
+
+/** Applies from the paragraph it is set on until the next scene or chapter. */
+export interface Scene {
+  soundscape?: Soundscape;
+  /** Direction for the narrator, replacing the book's tonePrompt */
+  tonePrompt?: string;
 }
 
 /** A stretch of a paragraph that is spoken in a single voice. */
 export interface SpeechPart {
   text: string;
   voice: VoiceName;
+  tonePrompt: string;
+  cues: SoundCue[];
 }
 
 export interface Chapter {
@@ -138,6 +194,8 @@ export interface BookCharacter {
   id: string;
   name: string;
   voice: VoiceName;
+  /** Optional direction for this character's lines */
+  tonePrompt?: string;
 }
 
 export interface BookNarration {
@@ -195,6 +253,27 @@ function toTonePreset(value: unknown): TonePresetId {
   return LEGACY_TONE_PRESETS[key] || DEFAULT_TONE_PRESET;
 }
 
+function toTonePrompt(value: unknown): string {
+  return asString(value).slice(0, MAX_TONE_PROMPT_LENGTH);
+}
+
+function toScene(value: any): Scene | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const scene: Scene = {};
+  if ((SOUNDSCAPES as readonly unknown[]).includes(value.soundscape)) scene.soundscape = value.soundscape;
+  const tonePrompt = toTonePrompt(value.tonePrompt);
+  if (tonePrompt) scene.tonePrompt = tonePrompt;
+  return scene.soundscape || scene.tonePrompt ? scene : undefined;
+}
+
+function toCues(value: unknown): SoundCue[] {
+  const fraction = (n: unknown, fallback: number) =>
+    typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fallback;
+  return (Array.isArray(value) ? value : [])
+    .filter((c) => c && typeof c.sound === 'string' && Object.hasOwn(SOUND_EFFECT_DESCRIPTIONS, c.sound))
+    .map((c) => ({ sound: c.sound, at: fraction(c.at, 0), volume: fraction(c.volume, 1) }));
+}
+
 function estimateDurationSeconds(paragraphs: Paragraph[]): number {
   const wordCount = paragraphs.reduce((sum, p) => sum + p.text.split(/\s+/).length, 0);
   return Math.max(30, Math.round((wordCount / 130) * 60));
@@ -214,7 +293,7 @@ export function normalizeBookConfig(raw: unknown, options: { fallbackTitle?: str
   const title = asString(input.title) || asString(options.fallbackTitle) || 'Untitled Book';
   const narrationInput = input.narration && typeof input.narration === 'object' ? input.narration : {};
   const narratorVoice = toVoice(narrationInput.narratorVoice, DEFAULT_VOICE);
-  const tonePrompt = asString(narrationInput.tonePrompt).slice(0, MAX_TONE_PROMPT_LENGTH);
+  const tonePrompt = toTonePrompt(narrationInput.tonePrompt);
   const defaultSoundscape = toSoundscape(input.defaultSoundscape, DEFAULT_SOUNDSCAPE);
 
   const characters: BookCharacter[] = [];
@@ -223,7 +302,10 @@ export function normalizeBookConfig(raw: unknown, options: { fallbackTitle?: str
     const name = asString(c.name) || asString(c.id);
     const id = slugify(asString(c.id) || name);
     if (!id || id === 'narrator' || characters.some((existing) => existing.id === id)) continue;
-    characters.push({ id, name, voice: toVoice(c.voice, narratorVoice) });
+    const character: BookCharacter = { id, name, voice: toVoice(c.voice, narratorVoice) };
+    const characterTone = toTonePrompt(c.tonePrompt);
+    if (characterTone) character.tonePrompt = characterTone;
+    characters.push(character);
   }
 
   const chapters: Chapter[] = [];
@@ -245,6 +327,10 @@ export function normalizeBookConfig(raw: unknown, options: { fallbackTitle?: str
       const speaker = asString(p?.speaker);
       if (speaker) paragraph.speaker = speaker;
       if (typeof p?.isQuote === 'boolean') paragraph.isQuote = p.isQuote;
+      const scene = toScene(p?.scene);
+      if (scene) paragraph.scene = scene;
+      const cues = toCues(p?.cues);
+      if (cues.length > 0) paragraph.cues = cues;
       paragraphs.push(paragraph);
     }
     if (paragraphs.length === 0) continue;
@@ -285,19 +371,19 @@ export function normalizeBookConfig(raw: unknown, options: { fallbackTitle?: str
   };
 }
 
-/**
- * Voice for a paragraph: the matching character's voice, otherwise the
- * narrator voice (which the listener can override in the mixer).
- */
-export function voiceForParagraph(
-  book: BookConfig,
-  paragraph: Pick<Paragraph, 'speaker'>,
-  narratorVoice: VoiceName
-): VoiceName {
+/** The scene in effect at a paragraph, with the chapter's own soundscape as the default. */
+export function sceneAt(chapter: Chapter, paragraphIndex: number): Scene & { soundscape: Soundscape } {
+  for (let i = Math.min(paragraphIndex, chapter.paragraphs.length - 1); i >= 0; i--) {
+    const scene = chapter.paragraphs[i].scene;
+    if (scene) return { ...scene, soundscape: scene.soundscape || chapter.soundscape };
+  }
+  return { soundscape: chapter.soundscape };
+}
+
+function findCharacter(book: BookConfig, paragraph: Paragraph): BookCharacter | undefined {
   const speaker = paragraph.speaker?.trim().toLowerCase();
-  if (!speaker || speaker === 'narrator') return narratorVoice;
-  const character = book.characters.find((c) => c.id === speaker || c.name.toLowerCase() === speaker);
-  return character ? character.voice : narratorVoice;
+  if (!speaker || speaker === 'narrator') return undefined;
+  return book.characters.find((c) => c.id === speaker || c.name.toLowerCase() === speaker);
 }
 
 /**
@@ -305,29 +391,59 @@ export function voiceForParagraph(
  * spoken by a character, the quoted speech is read in the character's voice
  * and everything outside the quotes ("he said") by the narrator. A character
  * paragraph without quotation marks is read entirely in the character's voice.
+ *
+ * The book's own direction (for the narrator, a scene or a character) applies
+ * while the listener has "Book Default" selected; a tone preset replaces it.
  */
-export function speechParts(book: BookConfig, paragraph: Paragraph, narratorVoice: VoiceName): SpeechPart[] {
-  const characterVoice = voiceForParagraph(book, paragraph, narratorVoice);
-  const whole: SpeechPart[] = [{ text: paragraph.text, voice: characterVoice }];
-  if (characterVoice === narratorVoice) return whole;
+export function speechParts(
+  book: BookConfig,
+  chapter: Chapter,
+  paragraphIndex: number,
+  narratorVoice: VoiceName,
+  toneId: string
+): SpeechPart[] {
+  const paragraph = chapter.paragraphs[paragraphIndex];
+  const character = findCharacter(book, paragraph);
+  const useBookTone = toneId === BOOK_TONE_ID;
+  const bookTone = resolveTonePrompt(toneId, book);
 
-  const pieces = paragraph.text.split(/("[^"]*"|“[^”]*”)/);
-  if (pieces.length === 1) return whole;
+  const narrator = {
+    voice: narratorVoice,
+    tonePrompt: (useBookTone && sceneAt(chapter, paragraphIndex).tonePrompt) || bookTone,
+  };
+  const speaker = character
+    ? { voice: character.voice, tonePrompt: (useBookTone && character.tonePrompt) || bookTone }
+    : narrator;
 
   const parts: SpeechPart[] = [];
+  const pieces = character ? paragraph.text.split(/("[^"]*"|“[^”]*”)/) : [paragraph.text];
   pieces.forEach((piece, idx) => {
     const text = piece.trim();
     if (!text) return;
-    const voice = idx % 2 === 1 ? characterVoice : narratorVoice;
+    const reader = pieces.length === 1 || idx % 2 === 1 ? speaker : narrator;
     const last = parts[parts.length - 1];
+    const isSameReader = last && last.voice === reader.voice && last.tonePrompt === reader.tonePrompt;
     // Stray punctuation between quotes isn't worth its own narration clip
-    if (last && (last.voice === voice || !/[\p{L}\p{N}]/u.test(text))) {
+    if (last && (isSameReader || !/[\p{L}\p{N}]/u.test(text))) {
       last.text = `${last.text} ${text}`;
     } else {
-      parts.push({ text, voice });
+      parts.push({ text, ...reader, cues: [] });
     }
   });
-  return parts.length > 0 ? parts : whole;
+
+  // Move each cue from its place in the paragraph to its place in a part
+  const totalLength = parts.reduce((sum, part) => sum + part.text.length, 0);
+  for (const cue of paragraph.cues || []) {
+    let position = cue.at * totalLength;
+    for (const part of parts) {
+      if (position <= part.text.length || part === parts[parts.length - 1]) {
+        part.cues.push({ ...cue, at: Math.min(1, position / part.text.length) });
+        break;
+      }
+      position -= part.text.length;
+    }
+  }
+  return parts;
 }
 
 /** Tone selection a book starts with: its own prompt if it has one, else its preset. */

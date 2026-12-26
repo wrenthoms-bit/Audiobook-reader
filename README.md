@@ -10,6 +10,44 @@ not follow you to other devices.
 
 Never commit a Gemini key: this repository and the website are public.
 
+## Casting and scoring a book
+
+**Soundscape** in the header sets the voice for the narrator and each
+character, with a button to hear each one read a line from the book.
+
+A `.book.json` file (uploaded like any other book) can also direct the reading:
+
+```json
+{
+  "title": "Example",
+  "narration": { "narratorVoice": "Algieba", "tonePrompt": "Quiet and close." },
+  "characters": [
+    { "id": "ana", "name": "Ana", "voice": "Achernar", "tonePrompt": "Dry and quick." }
+  ],
+  "chapters": [
+    {
+      "title": "Chapter One",
+      "soundscape": "deep-space",
+      "paragraphs": [
+        { "text": "“Ready?” she asked.", "speaker": "ana" },
+        {
+          "text": "They sat down by the fire.",
+          "scene": { "soundscape": "campfire", "tonePrompt": "Warm and hushed." },
+          "cues": [{ "sound": "heartbeat", "at": 0.5, "volume": 0.6 }]
+        }
+      ]
+    }
+  ]
+}
+```
+
+A `scene` lasts until the next one or the end of the chapter. A cue's `at` runs
+from 0 (start of the paragraph) to 1 (end). The available voices, soundscapes
+and sounds are listed in `shared/bookConfig.ts`.
+
+Books in `src/books/` are published with the website, so keep anything private
+out of that folder and upload it instead.
+
 ## Publishing
 
 Every push to `main` rebuilds and publishes the website

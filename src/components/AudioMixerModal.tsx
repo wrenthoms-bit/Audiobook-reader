@@ -1,15 +1,18 @@
 import React from 'react';
-import { AmbientSettings, VoiceName } from '../types';
-import { BOOK_TONE_ID, TONE_PRESETS, VOICES, VOICE_DESCRIPTIONS } from '../../shared/bookConfig';
-import { X, Sliders, CloudRain, Radio, Disc, Mic, Volume2, Sparkles } from 'lucide-react';
+import { AmbientSettings, BookConfig, VoiceName } from '../types';
+import { VoiceCast } from './VoiceCast';
+import { BOOK_TONE_ID, TONE_PRESETS } from '../../shared/bookConfig';
+import { X, Sliders, CloudRain, Disc, Mic, Sparkles } from 'lucide-react';
 
 interface AudioMixerModalProps {
   isOpen: boolean;
   onClose: () => void;
   settings: AmbientSettings;
   onUpdateSettings: (newSettings: AmbientSettings) => void;
-  /** True when the current book supplies its own tone prompt */
-  hasBookTone?: boolean;
+  book: BookConfig;
+  onRecast: (voice: VoiceName, characterId?: string) => void;
+  /** Pauses the story so a voice preview can be heard */
+  onBeforePreview: () => void;
 }
 
 export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
@@ -17,7 +20,9 @@ export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
   onClose,
   settings,
   onUpdateSettings,
-  hasBookTone = false,
+  book,
+  onRecast,
+  onBeforePreview,
 }) => {
   if (!isOpen) return null;
 
@@ -28,6 +33,7 @@ export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
       settings: {
         rainVolume: 0.45,
         analogTapeWarmth: 0.2,
+        effectsVolume: 0.8,
       },
     },
     {
@@ -36,6 +42,7 @@ export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
       settings: {
         rainVolume: 0.2,
         analogTapeWarmth: 0.15,
+        effectsVolume: 0.4,
       },
     },
     {
@@ -44,6 +51,7 @@ export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
       settings: {
         rainVolume: 0.0,
         analogTapeWarmth: 0.05,
+        effectsVolume: 0,
       },
     },
   ];
@@ -52,7 +60,7 @@ export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
       <div
         id="audio-mixer-dialog"
-        className="w-full max-w-lg glass-panel rounded-2xl border border-white/15 shadow-2xl p-6 sm:p-7 space-y-6 text-white backdrop-blur-2xl"
+        className="w-full max-w-lg glass-panel rounded-2xl border border-white/15 shadow-2xl p-6 sm:p-7 space-y-6 max-h-[90vh] overflow-y-auto text-white backdrop-blur-2xl"
       >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-white/10">
@@ -138,6 +146,27 @@ export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
             />
           </div>
 
+          {/* Sound Effects */}
+          <div className="space-y-1.5">
+            <div className="flex justify-between text-xs font-mono-code">
+              <span className="flex items-center gap-1.5 text-white/80">
+                <Sparkles className="w-3.5 h-3.5 text-orange-300" />
+                Sound Effects Level
+              </span>
+              <span className="text-white/50">{Math.round(settings.effectsVolume * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="1.0"
+              step="0.05"
+              aria-label="Sound effects level"
+              value={settings.effectsVolume}
+              onChange={(e) => onUpdateSettings({ ...settings, effectsVolume: parseFloat(e.target.value) })}
+              className="w-full accent-[#ff4e00] bg-white/10 h-1.5 rounded-lg cursor-pointer"
+            />
+          </div>
+
           {/* Analog Tape Warmth */}
           <div className="space-y-1.5">
             <div className="flex justify-between text-xs font-mono-code">
@@ -159,24 +188,9 @@ export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
           </div>
         </div>
 
-        {/* Narrator Voice & Tone Choice */}
-        <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/10">
-          <div>
-            <label className="block text-[11px] font-mono-code uppercase tracking-wider text-white/50 mb-1.5">
-              Narrator Voice
-            </label>
-            <select
-              value={settings.selectedVoice}
-              onChange={(e) => onUpdateSettings({ ...settings, selectedVoice: e.target.value as VoiceName })}
-              className="w-full bg-white/5 border border-white/15 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-[#ff4e00] backdrop-blur-md cursor-pointer"
-            >
-              {VOICES.map((voice) => (
-                <option key={voice} value={voice} className="bg-neutral-900 text-white">
-                  {voice} ({VOICE_DESCRIPTIONS[voice]})
-                </option>
-              ))}
-            </select>
-          </div>
+        {/* Cast & Tone Choice */}
+        <div className="space-y-3 pt-3 border-t border-white/10">
+          <VoiceCast book={book} settings={settings} onRecast={onRecast} onBeforePreview={onBeforePreview} />
 
           <div>
             <label className="block text-[11px] font-mono-code uppercase tracking-wider text-white/50 mb-1.5">
@@ -187,7 +201,7 @@ export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
               onChange={(e) => onUpdateSettings({ ...settings, tonePrompt: e.target.value })}
               className="w-full bg-white/5 border border-white/15 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-[#ff4e00] backdrop-blur-md cursor-pointer"
             >
-              {hasBookTone && (
+              {book.narration.tonePrompt && (
                 <option value={BOOK_TONE_ID} className="bg-neutral-900 text-white">Book Default</option>
               )}
               {Object.entries(TONE_PRESETS).map(([id, preset]) => (

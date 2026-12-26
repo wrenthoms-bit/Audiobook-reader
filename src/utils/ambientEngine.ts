@@ -1,6 +1,7 @@
-import { AmbientSettings, Soundscape } from '../types';
+import { AmbientSettings, SoundCue, Soundscape } from '../types';
 import { DEFAULT_SOUNDSCAPE } from '../../shared/bookConfig';
-import { audioBufferToWavBlob } from './audioUtils';
+import { createBrownNoiseBuffer, createPinkNoiseBuffer, createWhiteBurstBuffer } from './noise';
+import { playSoundEffect } from './soundEffects';
 
 export type AmbientPreset = Soundscape;
 
@@ -14,49 +15,11 @@ export interface AmbientSegment {
   duration: number;
 }
 
-// ---------------------------------------------------------------------------
-// Procedural noise helpers (shared building blocks for the scene generators)
-// ---------------------------------------------------------------------------
-
-function createPinkNoiseBuffer(ctx: BaseAudioContext, seconds: number, amplitude: number): AudioBuffer {
-  const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * seconds));
-  const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-  const output = buffer.getChannelData(0);
-  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-
-  for (let i = 0; i < bufferSize; i++) {
-    const white = Math.random() * 2 - 1;
-    b0 = 0.99886 * b0 + white * 0.0555179;
-    b1 = 0.99332 * b1 + white * 0.0750759;
-    b2 = 0.96900 * b2 + white * 0.1538520;
-    b3 = 0.86650 * b3 + white * 0.3104856;
-    b4 = 0.55000 * b4 + white * 0.5329522;
-    b5 = -0.7616 * b5 - white * 0.0168980;
-    output[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * amplitude;
-    b6 = white * 0.115926;
-  }
-  return buffer;
-}
-
-function createBrownNoiseBuffer(ctx: BaseAudioContext, seconds: number, amplitude: number, leak = 0.02): AudioBuffer {
-  const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * seconds));
-  const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-  const output = buffer.getChannelData(0);
-  let last = 0;
-  for (let i = 0; i < bufferSize; i++) {
-    const white = Math.random() * 2 - 1;
-    last = (last + leak * white) / (1 + leak);
-    output[i] = last * amplitude;
-  }
-  return buffer;
-}
-
-function createWhiteBurstBuffer(ctx: BaseAudioContext, seconds: number): AudioBuffer {
-  const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * seconds));
-  const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-  const output = buffer.getChannelData(0);
-  for (let i = 0; i < bufferSize; i++) output[i] = Math.random() * 2 - 1;
-  return buffer;
+/** A sound effect pinned to a time (in seconds) on a rendered timeline. */
+export interface TimedCue {
+  sound: SoundCue['sound'];
+  volume: number;
+  time: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -317,6 +280,196 @@ function scheduleDistantRumble(ctx: BaseAudioContext, output: AudioNode, time: n
   src.stop(time + duration + 0.1);
 }
 
+// --- deep-space: a vast, slow drone with a faint breath of static ---
+function buildDeepSpaceBed(ctx: BaseAudioContext, output: AudioNode): AudioScheduledSourceNode[] {
+  // Slightly detuned pairs beat against each other, so the drone never sits still
+  const oscillators = [
+    [55, 0.05],
+    [55.23, 0.05],
+    [82.4, 0.04],
+    [110.17, 0.035],
+    [164.9, 0.018],
+    [220.4, 0.007],
+  ].map(([frequency, level]) => {
+    const osc = ctx.createOscillator();
+    osc.frequency.value = frequency;
+    const gain = ctx.createGain();
+    gain.gain.value = level;
+    osc.connect(gain);
+    gain.connect(output);
+    return osc;
+  });
+
+  const air = ctx.createBufferSource();
+  air.buffer = createPinkNoiseBuffer(ctx, 7, 0.04);
+  air.loop = true;
+  const bandpass = ctx.createBiquadFilter();
+  bandpass.type = 'bandpass';
+  bandpass.frequency.value = 520;
+  bandpass.Q.value = 0.6;
+  const airGain = ctx.createGain();
+  airGain.gain.value = 0.16;
+  const lfo = ctx.createOscillator();
+  lfo.frequency.value = 0.05;
+  const lfoDepth = ctx.createGain();
+  lfoDepth.gain.value = 0.09;
+  lfo.connect(lfoDepth);
+  lfoDepth.connect(airGain.gain);
+  air.connect(bandpass);
+  bandpass.connect(airGain);
+  airGain.connect(output);
+
+  return [...oscillators, air, lfo];
+}
+
+// --- shelter: muffled rumble through concrete, with a struggling air scrubber ---
+function buildShelterBed(ctx: BaseAudioContext, output: AudioNode): AudioScheduledSourceNode[] {
+  const rumble = ctx.createBufferSource();
+  rumble.buffer = createBrownNoiseBuffer(ctx, 6, 1.0);
+  rumble.loop = true;
+  const lowpass = ctx.createBiquadFilter();
+  lowpass.type = 'lowpass';
+  lowpass.frequency.value = 190;
+  const rumbleGain = ctx.createGain();
+  rumbleGain.gain.value = 0.55;
+  rumble.connect(lowpass);
+  lowpass.connect(rumbleGain);
+  rumbleGain.connect(output);
+
+  const fan = ctx.createBufferSource();
+  fan.buffer = createPinkNoiseBuffer(ctx, 5, 0.035);
+  fan.loop = true;
+  const bandpass = ctx.createBiquadFilter();
+  bandpass.type = 'bandpass';
+  bandpass.frequency.value = 780;
+  bandpass.Q.value = 1.4;
+  const fanGain = ctx.createGain();
+  fanGain.gain.value = 0.14;
+  const wobble = ctx.createOscillator();
+  wobble.frequency.value = 0.7;
+  const wobbleDepth = ctx.createGain();
+  wobbleDepth.gain.value = 0.05;
+  wobble.connect(wobbleDepth);
+  wobbleDepth.connect(fanGain.gain);
+  fan.connect(bandpass);
+  bandpass.connect(fanGain);
+  fanGain.connect(output);
+
+  return [rumble, fan, wobble];
+}
+
+function scheduleScrubberCough(ctx: BaseAudioContext, output: AudioNode, time: number): void {
+  const puffs = 2 + Math.floor(Math.random() * 2);
+  let t = time;
+  for (let i = 0; i < puffs; i++) {
+    const src = ctx.createBufferSource();
+    src.buffer = createPinkNoiseBuffer(ctx, 0.3, 0.05);
+    const bandpass = ctx.createBiquadFilter();
+    bandpass.type = 'bandpass';
+    bandpass.frequency.value = 620 + Math.random() * 260;
+    bandpass.Q.value = 2.5;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(0.4, t + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+    src.connect(bandpass);
+    bandpass.connect(gain);
+    gain.connect(output);
+    src.start(t);
+    src.stop(t + 0.3);
+    t += 0.24 + Math.random() * 0.2;
+  }
+}
+
+// --- re-entry: the buffeting roar of falling through an atmosphere ---
+function buildReentryBed(ctx: BaseAudioContext, output: AudioNode): AudioScheduledSourceNode[] {
+  const source = ctx.createBufferSource();
+  source.buffer = createPinkNoiseBuffer(ctx, 7, 0.05);
+  source.loop = true;
+  const lowpass = ctx.createBiquadFilter();
+  lowpass.type = 'lowpass';
+  lowpass.frequency.value = 420;
+
+  // Two unrelated slow rates, so the gusts do not repeat audibly
+  const gusts = [
+    [0.11, 170],
+    [0.43, 90],
+  ].map(([rate, depth]) => {
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = rate;
+    const lfoDepth = ctx.createGain();
+    lfoDepth.gain.value = depth;
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(lowpass.frequency);
+    return lfo;
+  });
+
+  const gain = ctx.createGain();
+  gain.gain.value = 0.5;
+  source.connect(lowpass);
+  lowpass.connect(gain);
+  gain.connect(output);
+  return [source, ...gusts];
+}
+
+// --- campfire: low embers, small crackles, night wind through long grass ---
+function buildCampfireBed(ctx: BaseAudioContext, output: AudioNode): AudioScheduledSourceNode[] {
+  const embers = ctx.createBufferSource();
+  embers.buffer = createBrownNoiseBuffer(ctx, 5, 1.0);
+  embers.loop = true;
+  const emberFilter = ctx.createBiquadFilter();
+  emberFilter.type = 'lowpass';
+  emberFilter.frequency.value = 320;
+  const emberGain = ctx.createGain();
+  emberGain.gain.value = 0.32;
+  embers.connect(emberFilter);
+  emberFilter.connect(emberGain);
+  emberGain.connect(output);
+
+  const grass = ctx.createBufferSource();
+  grass.buffer = createPinkNoiseBuffer(ctx, 7, 0.035);
+  grass.loop = true;
+  const grassFilter = ctx.createBiquadFilter();
+  grassFilter.type = 'bandpass';
+  grassFilter.frequency.value = 2300;
+  grassFilter.Q.value = 0.5;
+  const grassGain = ctx.createGain();
+  grassGain.gain.value = 0.18;
+  const wind = ctx.createOscillator();
+  wind.frequency.value = 0.09;
+  const windDepth = ctx.createGain();
+  windDepth.gain.value = 0.09;
+  wind.connect(windDepth);
+  windDepth.connect(grassGain.gain);
+  grass.connect(grassFilter);
+  grassFilter.connect(grassGain);
+  grassGain.connect(output);
+
+  return [embers, grass, wind];
+}
+
+function scheduleEmberCrackle(ctx: BaseAudioContext, output: AudioNode, time: number): void {
+  const pops = 1 + Math.floor(Math.random() * 4);
+  let t = time;
+  for (let i = 0; i < pops; i++) {
+    const src = ctx.createBufferSource();
+    src.buffer = createWhiteBurstBuffer(ctx, 0.02);
+    const bandpass = ctx.createBiquadFilter();
+    bandpass.type = 'bandpass';
+    bandpass.frequency.value = 1400 + Math.random() * 2600;
+    bandpass.Q.value = 1.8;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.05 + Math.random() * 0.1, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.018);
+    src.connect(bandpass);
+    bandpass.connect(gain);
+    gain.connect(output);
+    src.start(t);
+    src.stop(t + 0.02);
+    t += 0.04 + Math.random() * 0.22;
+  }
+}
+
 const PRESET_CONFIGS: Record<AmbientPreset, PresetConfig> = {
   rain: {
     buildBed: buildNightRainBed,
@@ -347,13 +500,35 @@ const PRESET_CONFIGS: Record<AmbientPreset, PresetConfig> = {
     tickSeconds: 10,
     triggerProbability: 0.2,
   },
+  'deep-space': {
+    buildBed: buildDeepSpaceBed,
+    tickSeconds: 999,
+    triggerProbability: 0,
+  },
+  shelter: {
+    buildBed: buildShelterBed,
+    scheduleTransient: scheduleScrubberCough,
+    tickSeconds: 5,
+    triggerProbability: 0.45,
+  },
+  're-entry': {
+    buildBed: buildReentryBed,
+    scheduleTransient: scheduleDistantRumble,
+    tickSeconds: 7,
+    triggerProbability: 0.35,
+  },
+  campfire: {
+    buildBed: buildCampfireBed,
+    scheduleTransient: scheduleEmberCrackle,
+    tickSeconds: 0.9,
+    triggerProbability: 0.35,
+  },
 };
 
 /**
  * Ambient Soundscape and Audio Mastering Engine
- * Generates a distinct procedural soundscape per scene (rain, city-night,
- * room-tone, electrical-hum, office), crossfading between them as chapters
- * change, mixed dynamically with narration for real-time listening and
+ * Generates a distinct procedural soundscape per scene, crossfading between
+ * them as scenes change, plus one-shot sound effects cued by the text, mixed dynamically with narration for real-time listening and
  * offline WAV/MP3 export with the same scene-accurate soundscape changes.
  */
 export class AtmosphericAudioEngine {
@@ -367,6 +542,9 @@ export class AtmosphericAudioEngine {
   private ambientMasterGain: GainNode | null = null;
   private soundscapeGain: GainNode | null = null;
   private tapeGain: GainNode | null = null;
+  private effectsGain: GainNode | null = null;
+  /** Effects of the current paragraph; each clip gets its own so it can be cancelled */
+  private activeEffects: GainNode[] = [];
   public analyser: AnalyserNode | null = null;
 
   // Active scene soundscape chain
@@ -377,6 +555,7 @@ export class AtmosphericAudioEngine {
 
   // Active voice source
   private currentVoiceSource: AudioBufferSourceNode | null = null;
+  private currentUtterance: SpeechSynthesisUtterance | null = null;
   private isPlayingSpeech = false;
   private currentSettings: AmbientSettings = {
     masterVolume: 0.9,
@@ -384,6 +563,7 @@ export class AtmosphericAudioEngine {
     rainVolume: 0.35,
     analogTapeWarmth: 0.15,
     playbackRate: 1.0,
+    effectsVolume: 0.6,
     selectedVoice: 'Charon',
     tonePrompt: 'quiet-atmospheric',
   };
@@ -437,6 +617,11 @@ export class AtmosphericAudioEngine {
     this.tapeGain = this.ctx.createGain();
     this.tapeGain.gain.setValueAtTime(this.currentSettings.analogTapeWarmth, this.ctx.currentTime);
     this.tapeGain.connect(this.ambientMasterGain);
+
+    // Sound effects bus
+    this.effectsGain = this.ctx.createGain();
+    this.effectsGain.gain.setValueAtTime(this.currentSettings.effectsVolume, this.ctx.currentTime);
+    this.effectsGain.connect(this.masterGain);
 
     this.setupTapeWarmthGenerator();
 
@@ -542,23 +727,53 @@ export class AtmosphericAudioEngine {
     if (this.soundscapeGain) {
       this.soundscapeGain.gain.setTargetAtTime(settings.rainVolume, now, 0.05);
     }
+    if (this.effectsGain) {
+      this.effectsGain.gain.setTargetAtTime(settings.effectsVolume, now, 0.05);
+    }
     if (this.tapeGain) {
       this.tapeGain.gain.setTargetAtTime(settings.analogTapeWarmth, now, 0.05);
     }
+  }
+
+  // Schedules the effects cued within a clip that starts now and lasts `duration`
+  private scheduleCues(cues: SoundCue[], duration: number) {
+    if (!this.ctx || !this.effectsGain) return;
+    for (const cue of cues) {
+      const gain = this.ctx.createGain();
+      gain.gain.value = cue.volume;
+      gain.connect(this.effectsGain);
+      this.activeEffects.push(gain);
+
+      const start = this.ctx.currentTime + 0.02 + cue.at * duration;
+      const end = playSoundEffect(this.ctx, gain, cue.sound, start);
+      setTimeout(() => {
+        gain.disconnect();
+        this.activeEffects = this.activeEffects.filter((g) => g !== gain);
+      }, (end - this.ctx.currentTime) * 1000 + 200);
+    }
+  }
+
+  private stopEffects() {
+    if (!this.ctx) return;
+    for (const gain of this.activeEffects) {
+      gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+    }
+    this.activeEffects = [];
   }
 
   // Play a synthesized speech buffer
   public playAudioBuffer(
     audioBuffer: AudioBuffer,
     playbackRate = 1.0,
-    onEnded?: () => void
+    onEnded?: () => void,
+    cues: SoundCue[] = []
   ): AudioBufferSourceNode {
     this.init();
     if (!this.ctx || !this.voiceGain || !this.ambientMasterGain) {
       throw new Error('Audio engine not initialized');
     }
 
-    this.stopSpeech();
+    this.beginSpeech();
 
     // Fade in ambient sounds softly when speech begins
     const now = this.ctx.currentTime;
@@ -586,6 +801,8 @@ export class AtmosphericAudioEngine {
     this.isPlayingSpeech = true;
 
     source.onended = () => {
+      // Stopping a clip also ends it: only a clip that finished may advance the story
+      if (this.currentVoiceSource !== source) return;
       this.isPlayingSpeech = false;
       this.currentVoiceSource = null;
       if (onEnded) onEnded();
@@ -593,6 +810,7 @@ export class AtmosphericAudioEngine {
 
     source.start(now);
     this.currentVoiceSource = source;
+    this.scheduleCues(cues, audioBuffer.duration / playbackRate);
 
     return source;
   }
@@ -601,10 +819,11 @@ export class AtmosphericAudioEngine {
   public playWebSpeech(
     text: string,
     settings: AmbientSettings,
-    onEnded?: () => void
+    onEnded?: () => void,
+    cues: SoundCue[] = []
   ) {
     this.init();
-    this.stopSpeech();
+    this.beginSpeech();
 
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       console.warn('SpeechSynthesis is not supported in this browser environment');
@@ -643,13 +862,18 @@ export class AtmosphericAudioEngine {
     }
 
     this.isPlayingSpeech = true;
+    this.currentUtterance = utterance;
+    // The browser does not say how long it will take, so go by reading speed
+    this.scheduleCues(cues, (text.split(/\s+/).length / 165) * 60 / utterance.rate);
 
     utterance.onend = () => {
+      if (this.currentUtterance !== utterance) return;
       this.isPlayingSpeech = false;
       if (onEnded) onEnded();
     };
 
     utterance.onerror = (e) => {
+      if (this.currentUtterance !== utterance) return;
       if (e.error !== 'canceled' && e.error !== 'interrupted') {
         console.warn('SpeechSynthesis event error:', e.error);
       }
@@ -660,21 +884,17 @@ export class AtmosphericAudioEngine {
     window.speechSynthesis.speak(utterance);
   }
 
+  // Clears the way for the next clip. When the last one finished by itself its
+  // effects may ring on into the next; when it was interrupted they are cut.
+  private beginSpeech() {
+    if (this.isPlayingSpeech) this.stopEffects();
+    this.stopVoice();
+  }
+
   // Stop speech AND immediately silence all ambient sounds so nothing lingers
   public stopSpeech() {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    if (this.currentVoiceSource) {
-      try {
-        this.currentVoiceSource.stop();
-        this.currentVoiceSource.disconnect();
-      } catch {
-        // Source might have already ended
-      }
-      this.currentVoiceSource = null;
-    }
-    this.isPlayingSpeech = false;
+    this.stopVoice();
+    this.stopEffects();
 
     // Completely silence ambient soundscape immediately when stopped/paused
     if (this.ctx && this.ambientMasterGain) {
@@ -682,6 +902,24 @@ export class AtmosphericAudioEngine {
       this.ambientMasterGain.gain.cancelScheduledValues(now);
       this.ambientMasterGain.gain.setTargetAtTime(0.0, now, 0.05);
     }
+  }
+
+  private stopVoice() {
+    this.currentUtterance = null;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (this.currentVoiceSource) {
+      const source = this.currentVoiceSource;
+      this.currentVoiceSource = null;
+      try {
+        source.stop();
+        source.disconnect();
+      } catch {
+        // Source might have already ended
+      }
+    }
+    this.isPlayingSpeech = false;
   }
 
   public decodeAudioData(arrayBuffer: ArrayBuffer): Promise<AudioBuffer> {
@@ -736,7 +974,7 @@ export class AtmosphericAudioEngine {
 
   /**
    * Master Studio Exporter: Renders Speech + scene-accurate ambient soundscapes
-   * + Analog Tape Warmth into a clean studio-quality stereo AudioBuffer.
+   * + sound effects + Analog Tape Warmth into a clean stereo AudioBuffer.
    * `ambientSegments` lets each chapter's window of the timeline be scored
    * with that chapter's own soundscape, crossfading at the boundaries.
    */
@@ -744,7 +982,8 @@ export class AtmosphericAudioEngine {
     speechBuffer: AudioBuffer,
     settings: AmbientSettings,
     ambientSegments: AmbientSegment[],
-    extraPaddingSeconds = 3
+    extraPaddingSeconds = 3,
+    cues: TimedCue[] = []
   ): Promise<AudioBuffer> {
     const sampleRate = 44100;
     const totalDuration = speechBuffer.duration + extraPaddingSeconds;
@@ -795,17 +1034,29 @@ export class AtmosphericAudioEngine {
       this.scheduleOfflinePresetSegment(offlineCtx, ambientBus, segment, settings);
     }
 
-    // 3. Subtle Room Air / Tape Warmth (constant bed under every scene)
+    // 3. Sound effects cued by the text
+    const effectsBus = offlineCtx.createGain();
+    effectsBus.gain.setValueAtTime(settings.effectsVolume, 0);
+    effectsBus.connect(offlineCtx.destination);
+    for (const cue of settings.effectsVolume > 0 ? cues : []) {
+      const cueGain = offlineCtx.createGain();
+      cueGain.gain.setValueAtTime(cue.volume, 0);
+      cueGain.connect(effectsBus);
+      playSoundEffect(offlineCtx, cueGain, cue.sound, cue.time);
+    }
+
+    // 4. Subtle Room Air / Tape Warmth (constant bed under every scene)
     if (settings.analogTapeWarmth > 0.02) {
-      const tapeBuffer = offlineCtx.createBuffer(2, totalFrames, sampleRate);
+      const tapeBuffer = offlineCtx.createBuffer(2, sampleRate * 10, sampleRate);
       const tapeL = tapeBuffer.getChannelData(0);
       const tapeR = tapeBuffer.getChannelData(1);
-      for (let i = 0; i < totalFrames; i++) {
+      for (let i = 0; i < tapeL.length; i++) {
         tapeL[i] = (Math.random() * 2 - 1) * 0.008;
         tapeR[i] = (Math.random() * 2 - 1) * 0.008;
       }
       const tapeSource = offlineCtx.createBufferSource();
       tapeSource.buffer = tapeBuffer;
+      tapeSource.loop = true; // a full-length hiss track costs a gigabyte on a long book
 
       const tapeFilter = offlineCtx.createBiquadFilter();
       tapeFilter.type = 'bandpass';
@@ -827,16 +1078,6 @@ export class AtmosphericAudioEngine {
 
     // Render mixdown
     return offlineCtx.startRendering();
-  }
-
-  public async renderMasterAudiobook(
-    speechBuffer: AudioBuffer,
-    settings: AmbientSettings,
-    ambientSegments: AmbientSegment[],
-    extraPaddingSeconds = 3
-  ): Promise<Blob> {
-    const renderedBuffer = await this.renderMasterAudiobookBuffer(speechBuffer, settings, ambientSegments, extraPaddingSeconds);
-    return audioBufferToWavBlob(renderedBuffer);
   }
 
   public destroy() {

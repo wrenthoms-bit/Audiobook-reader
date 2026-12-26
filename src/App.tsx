@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { BUNDLED_BOOKS, DEFAULT_BOOK } from './books';
-import { BookConfig, Paragraph, AmbientSettings } from './types';
+import { BookConfig, Paragraph, AmbientSettings, VoiceName } from './types';
 import {
   SOUNDSCAPE_DESCRIPTIONS,
   initialToneId,
-  resolveTonePrompt,
+  sceneAt,
   speechParts,
 } from '../shared/bookConfig';
 import { atmosphericEngine } from './utils/ambientEngine';
@@ -65,6 +65,7 @@ export default function App() {
     rainVolume: 0.35,
     analogTapeWarmth: 0.15,
     playbackRate: 1.0,
+    effectsVolume: 0.6,
     // Narrator voice and tone start from the book config
     selectedVoice: DEFAULT_BOOK.narration.narratorVoice,
     tonePrompt: initialToneId(DEFAULT_BOOK),
@@ -120,19 +121,21 @@ export default function App() {
     if (!chapter) return;
 
     const narratorVoice = settingsRef.current.selectedVoice;
-    const upcoming = speechParts(story, chapter.paragraphs[paraIdx], narratorVoice).slice(partIdx + 1);
+    const toneId = settingsRef.current.tonePrompt;
+    const upcoming = speechParts(story, chapter, paraIdx, narratorVoice, toneId).slice(partIdx + 1);
 
-    const nextParagraph =
-      chapter.paragraphs[paraIdx + 1] || story.chapters.find((c) => c.id === chapterId + 1)?.paragraphs[0];
-    if (nextParagraph) {
-      upcoming.push(...speechParts(story, nextParagraph, narratorVoice));
+    const nextChapter = story.chapters.find((c) => c.id === chapterId + 1);
+    if (chapter.paragraphs[paraIdx + 1]) {
+      upcoming.push(...speechParts(story, chapter, paraIdx + 1, narratorVoice, toneId));
+    } else if (nextChapter) {
+      upcoming.push(...speechParts(story, nextChapter, 0, narratorVoice, toneId));
     }
 
     for (const part of upcoming.slice(0, 2)) {
       prefetchNarrationAudio({
         text: part.text,
         voice: part.voice,
-        tonePrompt: resolveTonePrompt(settingsRef.current.tonePrompt, story),
+        tonePrompt: part.tonePrompt,
       });
     }
   }, []);
@@ -156,7 +159,13 @@ export default function App() {
 
     const paragraph = chapter.paragraphs[paraIdx];
     // Character dialogue uses the voice assigned in the book config
-    const parts = speechParts(story, paragraph, settingsRef.current.selectedVoice);
+    const parts = speechParts(
+      story,
+      chapter,
+      paraIdx,
+      settingsRef.current.selectedVoice,
+      settingsRef.current.tonePrompt
+    );
     const part = parts[partIdx] || parts[0];
     const hasMoreParts = partIdx + 1 < parts.length;
     const speechSettings = () => ({ ...settingsRef.current, selectedVoice: part.voice });
@@ -172,12 +181,12 @@ export default function App() {
 
     try {
       atmosphericEngine.init();
-      atmosphericEngine.setPreset(chapter.soundscape);
+      atmosphericEngine.setPreset(sceneAt(chapter, paraIdx).soundscape);
 
       const result = await synthesizeNarrationAudio({
         text: part.text,
         voice: part.voice,
-        tonePrompt: resolveTonePrompt(settingsRef.current.tonePrompt, story),
+        tonePrompt: part.tonePrompt,
       });
 
       setIsLoadingAudio(false);
@@ -222,13 +231,15 @@ export default function App() {
         atmosphericEngine.playAudioBuffer(
           result.buffer,
           settingsRef.current.playbackRate,
-          onParagraphCompleted
+          onParagraphCompleted,
+          part.cues
         );
       } else {
         atmosphericEngine.playWebSpeech(
           part.text,
           speechSettings(),
-          onParagraphCompleted
+          onParagraphCompleted,
+          part.cues
         );
       }
     } catch (err) {
@@ -331,6 +342,23 @@ export default function App() {
     if (currentStory.id === book.id) handleBookLoaded(DEFAULT_BOOK);
   };
 
+  // Recasts the narrator (no characterId) or a character. For a book saved in
+  // this browser the choice is saved with it.
+  const handleRecast = (voice: VoiceName, characterId?: string) => {
+    const book: BookConfig = characterId
+      ? {
+          ...currentStory,
+          characters: currentStory.characters.map((c) => (c.id === characterId ? { ...c, voice } : c)),
+        }
+      : { ...currentStory, narration: { ...currentStory.narration, narratorVoice: voice } };
+    if (!characterId) setSettings((prev) => ({ ...prev, selectedVoice: voice }));
+    setCurrentStory(book);
+    if (savedBooks.some((b) => b.id === book.id)) {
+      setSavedBooks((prev) => prev.map((b) => (b.id === book.id ? book : b)));
+      saveBook(book);
+    }
+  };
+
   // Navigation handlers
   const handleSelectChapter = (chapterId: number) => {
     setCurrentChapterId(chapterId);
@@ -382,7 +410,8 @@ export default function App() {
   const needsGeminiKey = IS_STATIC_SITE && !hasGeminiKey;
   const isBrowserVoice = isUsingFallbackTTS || needsGeminiKey;
 
-  const isCustomBook = !BUNDLED_BOOKS.includes(currentStory);
+  const isCustomBook = !BUNDLED_BOOKS.some((b) => b.id === currentStory.id);
+  const currentSoundscape = sceneAt(currentChapter, activeParagraphIndex).soundscape;
 
   return (
     <div className="relative flex flex-col min-h-screen bg-[#050505] text-neutral-100 font-sans selection:bg-[#ff4e00]/30 selection:text-orange-200 overflow-hidden">
@@ -569,10 +598,10 @@ export default function App() {
               </div>
               <div className="flex items-center gap-2 text-orange-400 font-medium text-xs">
                 <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="capitalize">{currentChapter.soundscape.replace('-', ' ')}</span>
+                <span className="capitalize">{currentSoundscape.replace('-', ' ')}</span>
               </div>
               <p className="text-[11px] text-white/45 leading-normal">
-                {SOUNDSCAPE_DESCRIPTIONS[currentChapter.soundscape]}
+                {SOUNDSCAPE_DESCRIPTIONS[currentSoundscape]}
               </p>
             </div>
           </div>
@@ -630,7 +659,12 @@ export default function App() {
         onClose={() => setIsMixerOpen(false)}
         settings={settings}
         onUpdateSettings={setSettings}
-        hasBookTone={Boolean(currentStory.narration.tonePrompt)}
+        book={currentStory}
+        onRecast={handleRecast}
+        onBeforePreview={() => {
+          setIsPlaying(false);
+          atmosphericEngine.stopSpeech();
+        }}
       />
 
       {/* Studio WAV Export Modal */}

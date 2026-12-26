@@ -3,6 +3,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import {
   BookConfig,
   Chapter,
+  GENERIC_SOUNDSCAPES,
   Paragraph,
   SOUNDSCAPES,
   TONE_PRESETS,
@@ -171,7 +172,7 @@ export async function parseEpubBuffer(buffer: Uint8Array, fileName: string): Pro
         subtitle: `Section ${chapterIndex}`,
         paragraphs,
         mood: 'Atmospheric narrative flow',
-        soundscape: SOUNDSCAPES[(chapterIndex - 1) % SOUNDSCAPES.length],
+        soundscape: GENERIC_SOUNDSCAPES[(chapterIndex - 1) % GENERIC_SOUNDSCAPES.length],
         estimatedDurationSeconds: Math.max(30, durationSeconds),
       });
 
@@ -246,7 +247,7 @@ export function parseMarkdownBuffer(buffer: Uint8Array, fileName: string): BookC
         title: headings[c].text,
         subtitle: `Section ${c + 1}`,
         mood: 'Atmospheric narrative flow',
-        soundscape: SOUNDSCAPES[c % SOUNDSCAPES.length],
+        soundscape: GENERIC_SOUNDSCAPES[c % GENERIC_SOUNDSCAPES.length],
         estimatedDurationSeconds: Math.max(30, Math.round((wordCount / 130) * 60)),
         paragraphs,
       });
@@ -501,7 +502,7 @@ export function splitTextIntoProceduralChapters(rawText: string, _fileName: stri
         title: chapterBreakIndices[c].title,
         subtitle: `Section ${c + 1}`,
         mood: 'Atmospheric narrative flow',
-        soundscape: SOUNDSCAPES[c % SOUNDSCAPES.length],
+        soundscape: GENERIC_SOUNDSCAPES[c % GENERIC_SOUNDSCAPES.length],
         estimatedDurationSeconds: Math.max(30, Math.round((totalWords / 130) * 60)),
         paragraphs: formattedParas,
       });
@@ -529,7 +530,7 @@ export function splitTextIntoProceduralChapters(rawText: string, _fileName: stri
         title: `Chapter ${c + 1}`,
         subtitle: `Part ${c + 1}`,
         mood: 'Atmospheric narrative flow',
-        soundscape: SOUNDSCAPES[c % SOUNDSCAPES.length],
+        soundscape: GENERIC_SOUNDSCAPES[c % GENERIC_SOUNDSCAPES.length],
         estimatedDurationSeconds: Math.max(30, Math.round((totalWords / 130) * 60)),
         paragraphs: formattedParas,
       });
