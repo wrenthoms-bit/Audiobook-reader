@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { BUNDLED_BOOKS, DEFAULT_BOOK } from './books';
-import { BookConfig, Paragraph, AmbientSettings, VoiceName } from './types';
+import { BookConfig, Chapter, Paragraph, AmbientSettings, VoiceName } from './types';
 import {
   SOUNDSCAPE_DESCRIPTIONS,
   initialToneId,
+  openingParts,
   sceneAt,
   speechParts,
 } from '../shared/bookConfig';
@@ -36,6 +37,16 @@ import {
 } from 'lucide-react';
 
 const APP_NAME = 'Lectern';
+
+// Breathing room after the book title and after each chapter heading
+const HEADING_PAUSE_MS = 900;
+
+/** Everything read for a paragraph, including the title or heading that precedes it. */
+function partsToRead(book: BookConfig, chapter: Chapter, paraIdx: number, settings: AmbientSettings) {
+  const { selectedVoice, tonePrompt } = settings;
+  const opening = paraIdx === 0 ? openingParts(book, chapter, selectedVoice, tonePrompt) : [];
+  return { openingCount: opening.length, parts: [...opening, ...speechParts(book, chapter, paraIdx, selectedVoice, tonePrompt)] };
+}
 
 export default function App() {
   const [currentStory, setCurrentStory] = useState<BookConfig>(DEFAULT_BOOK);
@@ -99,6 +110,9 @@ export default function App() {
   const isFullStoryModeRef = useRef(isFullStoryMode);
   isFullStoryModeRef.current = isFullStoryMode;
 
+  // Counts playParagraph calls, so that only the latest one goes on to play
+  const playRequestRef = useRef(0);
+
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -120,15 +134,13 @@ export default function App() {
     const chapter = story.chapters.find((c) => c.id === chapterId);
     if (!chapter) return;
 
-    const narratorVoice = settingsRef.current.selectedVoice;
-    const toneId = settingsRef.current.tonePrompt;
-    const upcoming = speechParts(story, chapter, paraIdx, narratorVoice, toneId).slice(partIdx + 1);
+    const upcoming = partsToRead(story, chapter, paraIdx, settingsRef.current).parts.slice(partIdx + 1);
 
     const nextChapter = story.chapters.find((c) => c.id === chapterId + 1);
     if (chapter.paragraphs[paraIdx + 1]) {
-      upcoming.push(...speechParts(story, chapter, paraIdx + 1, narratorVoice, toneId));
+      upcoming.push(...partsToRead(story, chapter, paraIdx + 1, settingsRef.current).parts);
     } else if (nextChapter) {
-      upcoming.push(...speechParts(story, nextChapter, 0, narratorVoice, toneId));
+      upcoming.push(...partsToRead(story, nextChapter, 0, settingsRef.current).parts);
     }
 
     for (const part of upcoming.slice(0, 2)) {
@@ -143,6 +155,7 @@ export default function App() {
   // Play narration for a specific chapter and paragraph index. A paragraph
   // with character dialogue is played as several parts, one per voice.
   const playParagraph = useCallback(async (chapterId: number, paraIdx: number, partIdx = 0) => {
+    const request = ++playRequestRef.current;
     const story = currentStoryRef.current;
     const chapter = story.chapters.find((c) => c.id === chapterId);
     if (!chapter || !chapter.paragraphs[paraIdx]) {
@@ -159,13 +172,7 @@ export default function App() {
 
     const paragraph = chapter.paragraphs[paraIdx];
     // Character dialogue uses the voice assigned in the book config
-    const parts = speechParts(
-      story,
-      chapter,
-      paraIdx,
-      settingsRef.current.selectedVoice,
-      settingsRef.current.tonePrompt
-    );
+    const { parts, openingCount } = partsToRead(story, chapter, paraIdx, settingsRef.current);
     const part = parts[partIdx] || parts[0];
     const hasMoreParts = partIdx + 1 < parts.length;
     const speechSettings = () => ({ ...settingsRef.current, selectedVoice: part.voice });
@@ -189,11 +196,10 @@ export default function App() {
         tonePrompt: part.tonePrompt,
       });
 
-      setIsLoadingAudio(false);
+      if (request === playRequestRef.current) setIsLoadingAudio(false);
 
-      if (!isPlayingRef.current) {
-        return;
-      }
+      // Paused, or another paragraph was picked while this one was loading
+      if (!isPlayingRef.current || request !== playRequestRef.current) return;
 
       setIsUsingFallbackTTS(!result.buffer);
       setFallbackReason(result.isQuotaExhausted ? null : result.errorMessage || null);
@@ -202,7 +208,13 @@ export default function App() {
         if (!isPlayingRef.current) return;
 
         if (hasMoreParts) {
-          playParagraph(chapterId, paraIdx, partIdx + 1);
+          const playNextPart = () => {
+            if (isPlayingRef.current && request === playRequestRef.current) {
+              playParagraph(chapterId, paraIdx, partIdx + 1);
+            }
+          };
+          if (partIdx < openingCount) setTimeout(playNextPart, HEADING_PAUSE_MS);
+          else playNextPart();
           return;
         }
 

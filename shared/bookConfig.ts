@@ -446,6 +446,36 @@ export function speechParts(
   return parts;
 }
 
+function sentence(value: string): string {
+  return /[.!?]$/.test(value) ? value : `${value}.`;
+}
+
+/** Short spoken introduction: the book title, then its subtitle or author. */
+export function titleText(book: BookConfig): string {
+  return [book.title, book.subtitle || (book.author ? `By ${book.author}` : '')].filter(Boolean).map(sentence).join(' ');
+}
+
+/** A chapter's title as it is read aloud. */
+export function headingText(chapter: Chapter): string {
+  // "Section 4" is a label the file parsers add, not something the author wrote
+  const subtitle = /^(section|part) \d+$/i.test(chapter.subtitle || '') ? '' : chapter.subtitle;
+  return subtitle ? `${chapter.title}: ${subtitle}` : chapter.title;
+}
+
+/** What the narrator reads ahead of a chapter's first paragraph. */
+export function openingParts(
+  book: BookConfig,
+  chapter: Chapter,
+  narratorVoice: VoiceName,
+  toneId: string
+): SpeechPart[] {
+  const bookTone = resolveTonePrompt(toneId, book);
+  const chapterTone = (toneId === BOOK_TONE_ID && sceneAt(chapter, 0).tonePrompt) || bookTone;
+  const heading: SpeechPart = { text: headingText(chapter), voice: narratorVoice, tonePrompt: chapterTone, cues: [] };
+  if (chapter !== book.chapters[0]) return [heading];
+  return [{ text: titleText(book), voice: narratorVoice, tonePrompt: bookTone, cues: [] }, heading];
+}
+
 /** Tone selection a book starts with: its own prompt if it has one, else its preset. */
 export function initialToneId(book: BookConfig): string {
   return book.narration.tonePrompt ? BOOK_TONE_ID : book.narration.tonePreset;

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { BookConfig, Chapter, AmbientSettings } from '../types';
-import { resolveTonePrompt, toneLabel } from '../../shared/bookConfig';
+import { resolveTonePrompt, titleText, toneLabel } from '../../shared/bookConfig';
 import { atmosphericEngine } from '../utils/ambientEngine';
 import { synthesizeNarrationAudio } from '../utils/ttsClient';
 import { audioBufferToWavBlob, audioBufferToMp3Blob, concatAudioBuffersWithOffsets, computeRms, normalizeBuffersToMatchLoudness } from '../utils/audioUtils';
@@ -43,12 +43,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const chapters = book.chapters;
   const totalMinutes = Math.round(chapters.reduce((sum, ch) => sum + ch.estimatedDurationSeconds, 0) / 60);
-  // Short spoken introduction: the book title, then its subtitle or author
-  const endSentence = (value: string) => (/[.!?]$/.test(value) ? value : `${value}.`);
-  const titleIntroText = [book.title, book.subtitle || (book.author ? `By ${book.author}` : '')]
-    .filter(Boolean)
-    .map(endSentence)
-    .join(' ');
+  const titleIntroText = titleText(book);
 
   const fileSafe = (name: string) => name.trim().replace(/[^\w\s-]/g, '').replace(/\s+/g, '_') || 'Audiobook';
 

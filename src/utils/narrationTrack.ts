@@ -1,5 +1,5 @@
 import { BookConfig, Chapter, Soundscape, VoiceName } from '../types';
-import { SoundCue, sceneAt, speechParts } from '../../shared/bookConfig';
+import { SoundCue, openingParts, sceneAt, speechParts } from '../../shared/bookConfig';
 import type { AmbientSegment, TimedCue } from './ambientEngine';
 import { concatAudioBuffersWithOffsets } from './audioUtils';
 
@@ -34,19 +34,13 @@ export interface NarrationRun {
  * nearer a cue is to the start of its clip, the more precisely it lands.
  */
 export function chapterRuns(book: BookConfig, chapter: Chapter, narratorVoice: VoiceName, toneId: string): NarrationRun[] {
-  const heading = chapter.subtitle ? `${chapter.title}: ${chapter.subtitle}` : chapter.title;
-  const [first] = speechParts(
-    { ...book, characters: [] },
-    { ...chapter, paragraphs: [{ ...chapter.paragraphs[0], text: heading, cues: [] }] },
-    0,
-    narratorVoice,
-    toneId
-  );
+  // The export reads the book title separately, so only the heading is needed here
+  const heading = openingParts(book, chapter, narratorVoice, toneId).slice(-1)[0];
   const runs: NarrationRun[] = [
     {
-      voice: first.voice,
-      tonePrompt: first.tonePrompt,
-      pieces: [heading],
+      voice: heading.voice,
+      tonePrompt: heading.tonePrompt,
+      pieces: [heading.text],
       cues: [],
       scene: sceneAt(chapter, 0).soundscape,
       startsParagraph: true,
