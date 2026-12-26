@@ -1,6 +1,7 @@
 import type { GoogleGenAI } from '@google/genai';
-import type { BookConfig, VoiceName } from '../../shared/bookConfig';
+import type { BookConfig, CustomVoice, VoiceName } from '../../shared/bookConfig';
 import { base64ToUint8Array, uint8ArrayToBase64 } from '../../shared/encoding';
+import type { LibraryVoice, VoiceDesign } from '../../shared/voices';
 import { getGeminiKey } from './geminiKey';
 
 /**
@@ -75,6 +76,34 @@ async function requestSpeechFromGemini(request: SpeechRequest): Promise<SpeechRe
       errorMessage: /API key|API_KEY/i.test(message) ? 'Google did not accept the saved Gemini key.' : message,
     };
   }
+}
+
+function requireBrowserKey(): string {
+  const key = getGeminiKey();
+  if (!key) throw new Error('Add your Gemini key first.');
+  return key;
+}
+
+async function voicesFromServer(init?: RequestInit): Promise<any> {
+  const res = await fetch('/api/voices', init);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Could not reach the voice library.');
+  return data;
+}
+
+export async function fetchLibraryVoices(): Promise<LibraryVoice[]> {
+  if (!IS_STATIC_SITE) return (await voicesFromServer()).voices;
+  const { listLibraryVoices } = await import('../../shared/voices');
+  return listLibraryVoices(requireBrowserKey());
+}
+
+export async function requestNewVoice(design: VoiceDesign): Promise<CustomVoice> {
+  if (!IS_STATIC_SITE) {
+    const headers = { 'Content-Type': 'application/json' };
+    return (await voicesFromServer({ method: 'POST', headers, body: JSON.stringify(design) })).voice;
+  }
+  const { createVoice } = await import('../../shared/voices');
+  return createVoice(requireBrowserKey(), design);
 }
 
 export async function parseUploadedBook(file: File): Promise<BookConfig> {

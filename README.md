@@ -15,6 +15,11 @@ Never commit a Gemini key: this repository and the website are public.
 **Soundscape** in the header sets the voice for the narrator and each
 character, with a button to hear each one read a line from the book.
 
+For a specific accent, open **More voices** beside a character. It searches
+Google's voice library, or creates a voice from a description. Starting from an
+existing voice needs a paid Gemini key. Created voices live in the Google
+project that the key belongs to, so they do not work with someone else's key.
+
 A `.book.json` file (uploaded like any other book) can also direct the reading:
 
 ```json

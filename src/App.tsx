@@ -7,6 +7,7 @@ import {
   openingParts,
   sceneAt,
   speechParts,
+  withCustomVoice,
 } from '../shared/bookConfig';
 import { atmosphericEngine } from './utils/ambientEngine';
 import { synthesizeNarrationAudio, prefetchNarrationAudio, resetQuotaFlag } from './utils/ttsClient';
@@ -340,9 +341,14 @@ export default function App() {
   // A newly uploaded book is saved to the browser, then opened
   const handleBookUploaded = (uploaded: BookConfig) => {
     // Keep ids distinct from bundled books so both can sit in the library
-    const book = BUNDLED_BOOKS.some((b) => b.id === uploaded.id)
+    let book = BUNDLED_BOOKS.some((b) => b.id === uploaded.id)
       ? { ...uploaded, id: `${uploaded.id}-uploaded` }
       : uploaded;
+    // Voices made for an earlier copy of this book stay available
+    const previous = savedBooks.find((b) => b.id === book.id);
+    for (const voice of previous?.customVoices || []) {
+      if (!book.customVoices?.some((v) => v.id === voice.id)) book = withCustomVoice(book, voice);
+    }
     setSavedBooks((prev) => [book, ...prev.filter((b) => b.id !== book.id)]);
     saveBook(book);
     handleBookLoaded(book);
@@ -356,13 +362,13 @@ export default function App() {
 
   // Recasts the narrator (no characterId) or a character. For a book saved in
   // this browser the choice is saved with it.
-  const handleRecast = (voice: VoiceName, characterId?: string) => {
+  const handleRecast = (voice: VoiceName, characterId?: string, story = currentStory) => {
     const book: BookConfig = characterId
       ? {
-          ...currentStory,
-          characters: currentStory.characters.map((c) => (c.id === characterId ? { ...c, voice } : c)),
+          ...story,
+          characters: story.characters.map((c) => (c.id === characterId ? { ...c, voice } : c)),
         }
-      : { ...currentStory, narration: { ...currentStory.narration, narratorVoice: voice } };
+      : { ...story, narration: { ...story.narration, narratorVoice: voice } };
     if (!characterId) setSettings((prev) => ({ ...prev, selectedVoice: voice }));
     setCurrentStory(book);
     if (savedBooks.some((b) => b.id === book.id)) {
@@ -673,6 +679,9 @@ export default function App() {
         onUpdateSettings={setSettings}
         book={currentStory}
         onRecast={handleRecast}
+        onCustomVoice={(voice, characterId) =>
+          handleRecast(voice.id, characterId, withCustomVoice(currentStory, voice))
+        }
         onBeforePreview={() => {
           setIsPlaying(false);
           atmosphericEngine.stopSpeech();

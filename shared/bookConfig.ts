@@ -39,8 +39,17 @@ export const VOICE_DESCRIPTIONS = {
   Sadaltager: 'Knowledgeable',
   Sulafat: 'Warm',
 } as const;
-export type VoiceName = keyof typeof VOICE_DESCRIPTIONS;
-export const VOICES = Object.keys(VOICE_DESCRIPTIONS) as VoiceName[];
+type BuiltInVoice = keyof typeof VOICE_DESCRIPTIONS;
+export const VOICES = Object.keys(VOICE_DESCRIPTIONS) as BuiltInVoice[];
+
+/** A built-in voice, or the id of one of the book's custom voices. */
+export type VoiceName = BuiltInVoice | (string & {});
+
+/** A voice from Google's larger library, or one created from a description. */
+export interface CustomVoice {
+  id: string;
+  name: string;
+}
 
 export const DEFAULT_VOICE: VoiceName = 'Charon';
 
@@ -215,6 +224,8 @@ export interface BookConfig {
   narration: BookNarration;
   defaultSoundscape: Soundscape;
   characters: BookCharacter[];
+  /** Voices beyond the built-in ones that this book can use */
+  customVoices?: CustomVoice[];
   chapters: Chapter[];
 }
 
@@ -229,14 +240,28 @@ function slugify(value: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+/** Whether a value has the form of a voice name or id; Google decides if it exists. */
 export function isVoiceName(value: unknown): value is VoiceName {
-  return typeof value === 'string' && (VOICES as readonly string[]).includes(value);
+  return typeof value === 'string' && /^[\w.-]{1,100}$/.test(value);
 }
 
-function toVoice(value: unknown, fallback: VoiceName): VoiceName {
+function toCustomVoices(value: unknown): CustomVoice[] {
+  return (Array.isArray(value) ? value : [])
+    .filter((v: any) => isVoiceName(v?.id))
+    .map((v: any) => ({ id: v.id, name: asString(v.name) || v.id }));
+}
+
+function toVoice(value: unknown, fallback: VoiceName, customVoices: CustomVoice[]): VoiceName {
   if (typeof value !== 'string') return fallback;
-  const match = VOICES.find((v) => v.toLowerCase() === value.trim().toLowerCase());
-  return match || fallback;
+  const name = value.trim();
+  if (customVoices.some((v) => v.id === name)) return name;
+  return VOICES.find((v) => v.toLowerCase() === name.toLowerCase()) || fallback;
+}
+
+/** The book with a voice added to the ones it can use. */
+export function withCustomVoice(book: BookConfig, voice: CustomVoice): BookConfig {
+  const others = (book.customVoices || []).filter((v) => v.id !== voice.id);
+  return { ...book, customVoices: [...others, voice] };
 }
 
 function toSoundscape(value: unknown, fallback: Soundscape): Soundscape {
@@ -292,7 +317,8 @@ export function normalizeBookConfig(raw: unknown, options: { fallbackTitle?: str
 
   const title = asString(input.title) || asString(options.fallbackTitle) || 'Untitled Book';
   const narrationInput = input.narration && typeof input.narration === 'object' ? input.narration : {};
-  const narratorVoice = toVoice(narrationInput.narratorVoice, DEFAULT_VOICE);
+  const customVoices = toCustomVoices(input.customVoices);
+  const narratorVoice = toVoice(narrationInput.narratorVoice, DEFAULT_VOICE, customVoices);
   const tonePrompt = toTonePrompt(narrationInput.tonePrompt);
   const defaultSoundscape = toSoundscape(input.defaultSoundscape, DEFAULT_SOUNDSCAPE);
 
@@ -302,7 +328,7 @@ export function normalizeBookConfig(raw: unknown, options: { fallbackTitle?: str
     const name = asString(c.name) || asString(c.id);
     const id = slugify(asString(c.id) || name);
     if (!id || id === 'narrator' || characters.some((existing) => existing.id === id)) continue;
-    const character: BookCharacter = { id, name, voice: toVoice(c.voice, narratorVoice) };
+    const character: BookCharacter = { id, name, voice: toVoice(c.voice, narratorVoice, customVoices) };
     const characterTone = toTonePrompt(c.tonePrompt);
     if (characterTone) character.tonePrompt = characterTone;
     characters.push(character);
@@ -367,6 +393,7 @@ export function normalizeBookConfig(raw: unknown, options: { fallbackTitle?: str
     narration,
     defaultSoundscape,
     characters,
+    ...(customVoices.length > 0 && { customVoices }),
     chapters,
   };
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { AmbientSettings, BookConfig, VoiceName } from '../types';
+import { AmbientSettings, BookConfig, CustomVoice, VoiceName } from '../types';
 import { VoiceCast } from './VoiceCast';
 import { BOOK_TONE_ID, TONE_PRESETS } from '../../shared/bookConfig';
 import { X, Sliders, CloudRain, Disc, Mic, Sparkles } from 'lucide-react';
@@ -11,6 +11,7 @@ interface AudioMixerModalProps {
   onUpdateSettings: (newSettings: AmbientSettings) => void;
   book: BookConfig;
   onRecast: (voice: VoiceName, characterId?: string) => void;
+  onCustomVoice: (voice: CustomVoice, characterId?: string) => void;
   /** Pauses the story so a voice preview can be heard */
   onBeforePreview: () => void;
 }
@@ -22,6 +23,7 @@ export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
   onUpdateSettings,
   book,
   onRecast,
+  onCustomVoice,
   onBeforePreview,
 }) => {
   if (!isOpen) return null;
@@ -190,7 +192,13 @@ export const AudioMixerModal: React.FC<AudioMixerModalProps> = ({
 
         {/* Cast & Tone Choice */}
         <div className="space-y-3 pt-3 border-t border-white/10">
-          <VoiceCast book={book} settings={settings} onRecast={onRecast} onBeforePreview={onBeforePreview} />
+          <VoiceCast
+            book={book}
+            settings={settings}
+            onRecast={onRecast}
+            onCustomVoice={onCustomVoice}
+            onBeforePreview={onBeforePreview}
+          />
 
           <div>
             <label className="block text-[11px] font-mono-code uppercase tracking-wider text-white/50 mb-1.5">

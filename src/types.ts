@@ -4,6 +4,7 @@ export type {
   BookConfig,
   BookCharacter,
   Chapter,
+  CustomVoice,
   Paragraph,
   SoundCue,
   Soundscape,

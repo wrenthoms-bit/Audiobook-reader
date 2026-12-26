@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import { detectBookFileType, parseBookFile } from './shared/bookParser';
 import { uint8ArrayToBase64 } from './shared/encoding';
 import { describeApiError, isQuotaError, synthesizeSpeech } from './shared/tts';
+import { createVoice, listLibraryVoices } from './shared/voices';
 import {
   DEFAULT_TONE_PRESET,
   DEFAULT_VOICE,
@@ -51,6 +52,22 @@ app.get('/api/health', (req, res) => {
     status: 'ok',
     hasApiKey: Boolean(process.env.GEMINI_API_KEY),
   });
+});
+
+// Google's voice library, and voices created from a description
+app.all('/api/voices', async (req, res) => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return res.status(400).json({ error: 'GEMINI_API_KEY is not configured.' });
+  try {
+    if (req.method !== 'POST') return res.json({ voices: await listLibraryVoices(apiKey) });
+    const { name, description, baseVoice } = req.body;
+    if (typeof description !== 'string' || !description.trim()) {
+      return res.status(400).json({ error: 'A description of the voice is required.' });
+    }
+    return res.json({ voice: await createVoice(apiKey, { name: String(name || 'Custom voice'), description, baseVoice }) });
+  } catch (err: any) {
+    return res.status(502).json({ error: err?.message || 'The voice request failed.' });
+  }
 });
 
 // TTS Narration API Endpoint
