@@ -3,7 +3,7 @@ import { BookConfig, Chapter, AmbientSettings } from '../types';
 import { resolveTonePrompt, titleText, toneLabel } from '../../shared/bookConfig';
 import { atmosphericEngine } from '../utils/ambientEngine';
 import { synthesizeNarrationAudio } from '../utils/ttsClient';
-import { audioBufferToWavBlob, audioBufferToMp3Blob, concatAudioBuffersWithOffsets, computeRms, normalizeBuffersToMatchLoudness } from '../utils/audioUtils';
+import { audioBufferToWavBlob, audioBufferToMp3Blob, concatAudioBuffersWithOffsets, computeRms, normalizeBuffersToMatchLoudness, limitPeaks } from '../utils/audioUtils';
 import { NarrationRun, NarrationTrack, chapterRuns, joinTracks, runToTrack, scoreTrack } from '../utils/narrationTrack';
 import { Download, X, Music, CheckCircle2, Loader2, Sparkles, Disc } from 'lucide-react';
 
@@ -159,9 +159,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         return joinTracks(tracks, runs.slice(1).map((run) => (run.startsParagraph ? 0.45 : 0.2)));
       };
 
-      const master = (track: NarrationTrack, extraPadding: number): Promise<AudioBuffer> => {
+      const master = async (track: NarrationTrack, extraPadding: number): Promise<AudioBuffer> => {
         const { ambientSegments, cues } = scoreTrack(track, track.buffer.duration + extraPadding);
-        return atmosphericEngine.renderMasterAudiobookBuffer(track.buffer, settings, ambientSegments, extraPadding, cues);
+        return limitPeaks(
+          await atmosphericEngine.renderMasterAudiobookBuffer(track.buffer, settings, ambientSegments, extraPadding, cues)
+        );
       };
 
       // Optional book title read by the narrator before the first chapter

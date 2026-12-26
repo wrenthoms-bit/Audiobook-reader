@@ -59,6 +59,52 @@ export function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
 }
 
 /**
+ * Holds peaks at or below a ceiling by briefly turning the sound down around
+ * them, where encoding alone would cut them flat and crackle. Works in place.
+ */
+export function limitPeaks(buffer: AudioBuffer, ceiling = 0.7): AudioBuffer {
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
+  const attack = Math.round(buffer.sampleRate * 0.005);
+  const release = Math.exp(-1 / (buffer.sampleRate * 0.08));
+  const gainNeeded = (i: number) => {
+    let peak = 0;
+    for (const data of channels) peak = Math.max(peak, Math.abs(data[i] || 0));
+    return peak > ceiling ? ceiling / peak : 1;
+  };
+
+  // The lowest gain needed in the next few milliseconds, as a sliding minimum
+  const queue = new Int32Array(attack + 2);
+  const queuedGain = new Float32Array(attack + 2);
+  let head = 0;
+  let size = 0;
+  const slot = (n: number) => (head + n) % queue.length;
+  const push = (i: number) => {
+    const gain = gainNeeded(i);
+    while (size > 0 && queuedGain[slot(size - 1)] >= gain) size--;
+    queue[slot(size)] = i;
+    queuedGain[slot(size)] = gain;
+    size++;
+  };
+  for (let i = 0; i < attack; i++) push(i);
+
+  let gain = 1;
+  for (let i = 0; i < buffer.length; i++) {
+    push(i + attack);
+    while (queue[head] < i) {
+      head = slot(1);
+      size--;
+    }
+    // Ease down so that the gain arrives on time for the peak, then recover
+    const target = queuedGain[head];
+    if (target < gain) gain -= (gain - target) / Math.max(1, queue[head] - i + 1);
+    else gain = target - (target - gain) * release;
+    gain = Math.min(gain, gainNeeded(i));
+    for (const data of channels) data[i] *= gain;
+  }
+  return buffer;
+}
+
+/**
  * Converts an AudioBuffer into an MP3 Blob (128kbps CBR) for compact, shareable exports.
  */
 export async function audioBufferToMp3Blob(buffer: AudioBuffer): Promise<Blob> {
