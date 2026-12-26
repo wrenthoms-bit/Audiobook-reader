@@ -8,7 +8,7 @@ import {
   speechParts,
 } from '../shared/bookConfig';
 import { atmosphericEngine } from './utils/ambientEngine';
-import { synthesizeNarrationAudio, prefetchNarrationAudio } from './utils/ttsClient';
+import { synthesizeNarrationAudio, prefetchNarrationAudio, resetQuotaFlag } from './utils/ttsClient';
 import { ChapterNavigation } from './components/ChapterNavigation';
 import { StoryReader } from './components/StoryReader';
 import { AudioControls } from './components/AudioControls';
@@ -16,6 +16,9 @@ import { AudioMixerModal } from './components/AudioMixerModal';
 import { ExportModal } from './components/ExportModal';
 import { BookUploadModal } from './components/BookUploadModal';
 import { LibraryModal } from './components/LibraryModal';
+import { GeminiKeyModal } from './components/GeminiKeyModal';
+import { IS_STATIC_SITE } from './utils/backend';
+import { getGeminiKey } from './utils/geminiKey';
 import { deleteSavedBook, getLastBookId, listSavedBooks, saveBook, setLastBookId } from './utils/bookStore';
 import {
   BookOpen,
@@ -26,6 +29,7 @@ import {
   X,
   CloudRain,
   Headphones,
+  KeyRound,
   Sparkles,
   UploadCloud,
   Play,
@@ -41,6 +45,11 @@ export default function App() {
   const [isLoadingAudio, setIsLoadingAudio] = useState<boolean>(false);
   const [isFullStoryMode, setIsFullStoryMode] = useState<boolean>(false);
   const [isUsingFallbackTTS, setIsUsingFallbackTTS] = useState<boolean>(false);
+  // Why the browser voice is reading instead of Gemini, when it is known
+  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
+  // The static website has no server, so it uses a key saved in this browser
+  const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(() => Boolean(getGeminiKey()));
+  const [isKeyOpen, setIsKeyOpen] = useState<boolean>(false);
   const [isMixerOpen, setIsMixerOpen] = useState<boolean>(false);
   const [isExportOpen, setIsExportOpen] = useState<boolean>(false);
   const [isBookUploadOpen, setIsBookUploadOpen] = useState<boolean>(false);
@@ -177,9 +186,8 @@ export default function App() {
         return;
       }
 
-      if (result.isQuotaExhausted) {
-        setIsUsingFallbackTTS(true);
-      }
+      setIsUsingFallbackTTS(!result.buffer);
+      setFallbackReason(result.isQuotaExhausted ? null : result.errorMessage || null);
 
       const onParagraphCompleted = () => {
         if (!isPlayingRef.current) return;
@@ -217,7 +225,6 @@ export default function App() {
           onParagraphCompleted
         );
       } else {
-        setIsUsingFallbackTTS(true);
         atmosphericEngine.playWebSpeech(
           part.text,
           speechSettings(),
@@ -372,6 +379,9 @@ export default function App() {
   const estimatedTotalSeconds = currentChapter.estimatedDurationSeconds || 60;
   const estimatedCurrentSeconds = Math.round(progress * estimatedTotalSeconds);
 
+  const needsGeminiKey = IS_STATIC_SITE && !hasGeminiKey;
+  const isBrowserVoice = isUsingFallbackTTS || needsGeminiKey;
+
   const isCustomBook = !BUNDLED_BOOKS.includes(currentStory);
 
   return (
@@ -398,7 +408,7 @@ export default function App() {
               <h1 className="text-base sm:text-lg font-display font-bold tracking-widest text-white flex items-center gap-2">
                 {APP_NAME}
                 <span className="hidden sm:inline-block text-[10px] font-mono-code font-bold px-2 py-0.5 rounded-full bg-[#ff4e00]/20 text-[#ff4e00] border border-[#ff4e00]/30">
-                  {isUsingFallbackTTS ? 'Web Speech Engine' : 'Gemini Pro TTS'}
+                  {isBrowserVoice ? 'Web Speech Engine' : 'Gemini Pro TTS'}
                 </span>
               </h1>
               <p className="text-[11px] font-story italic text-white/50 -mt-0.5">
@@ -478,11 +488,22 @@ export default function App() {
         </div>
       </header>
 
-      {/* Fallback notification when free-tier Gemini TTS quota is reached */}
-      {isUsingFallbackTTS && (
-        <div className="bg-amber-950/40 border-b border-amber-500/20 px-4 py-1.5 text-center text-[11px] font-mono-code text-amber-200/90 flex items-center justify-center gap-2">
+      {/* Explains why the browser voice is reading instead of Gemini */}
+      {isBrowserVoice && (
+        <div className="relative z-10 bg-amber-950/40 border-b border-amber-500/20 px-4 py-1.5 text-center text-[11px] font-mono-code text-amber-200/90 flex items-center justify-center gap-2">
           <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-          <span>Gemini Free-Tier TTS quota reached (10 requests/day). Seamlessly playing via browser speech engine with atmospheric soundscapes.</span>
+          <span>
+            {needsGeminiKey
+              ? 'Reading with your browser\'s built-in voice. Add your Gemini key for studio narration.'
+              : fallbackReason
+              ? `Reading with your browser's built-in voice: ${fallbackReason}`
+              : 'Gemini TTS quota reached. Reading with your browser\'s built-in voice for now.'}
+          </span>
+          {IS_STATIC_SITE && (
+            <button onClick={() => setIsKeyOpen(true)} className="shrink-0 underline font-semibold hover:text-white">
+              {hasGeminiKey ? 'Change key' : 'Add key'}
+            </button>
+          )}
         </div>
       )}
 
@@ -512,11 +533,23 @@ export default function App() {
                 {currentStory.description || currentStory.subtitle}
               </p>
               <div className="pt-2 flex items-center justify-between text-[10px] uppercase font-mono-code text-white/40 border-t border-white/10">
-                <span>{isUsingFallbackTTS ? 'Browser Voice Engine' : 'Gemini Pro TTS'}</span>
-                <span className={isUsingFallbackTTS ? 'text-amber-300 font-semibold' : 'text-emerald-400'}>
-                  {isUsingFallbackTTS ? 'Active & Unlimited' : '24kHz Audio'}
+                <span>{isBrowserVoice ? 'Browser Voice Engine' : 'Gemini Pro TTS'}</span>
+                <span className={isBrowserVoice ? 'text-amber-300 font-semibold' : 'text-emerald-400'}>
+                  {isBrowserVoice ? 'Active & Unlimited' : '24kHz Audio'}
                 </span>
               </div>
+              {IS_STATIC_SITE && (
+                <button
+                  onClick={() => {
+                    setIsSidebarOpen(false);
+                    setIsKeyOpen(true);
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-mono-code text-white/80 hover:text-white glass-panel-interactive rounded-lg transition"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[#ff4e00]" />
+                  {hasGeminiKey ? 'Gemini key saved' : 'Add Gemini key'}
+                </button>
+              )}
             </div>
 
             {/* Chapter Navigation List */}
@@ -628,6 +661,19 @@ export default function App() {
         onDeleteBook={handleDeleteBook}
         onOpenUpload={() => setIsBookUploadOpen(true)}
       />
+
+      {/* Gemini key, only needed on the static website */}
+      {isKeyOpen && (
+        <GeminiKeyModal
+          onClose={() => setIsKeyOpen(false)}
+          onKeyChanged={(hasKey) => {
+            setHasGeminiKey(hasKey);
+            setIsUsingFallbackTTS(false);
+            setFallbackReason(null);
+            resetQuotaFlag();
+          }}
+        />
+      )}
     </div>
   );
 }

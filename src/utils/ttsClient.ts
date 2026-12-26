@@ -1,5 +1,5 @@
 import { atmosphericEngine } from './ambientEngine';
-import { base64ToUint8Array } from './audioUtils';
+import { requestSpeech } from './backend';
 import { DEFAULT_TONE_PRESET, DEFAULT_VOICE, TONE_PRESETS, VoiceName } from '../../shared/bookConfig';
 
 const DEFAULT_TONE_PROMPT = TONE_PRESETS[DEFAULT_TONE_PRESET].prompt;
@@ -10,6 +10,11 @@ let isQuotaExhausted = false;
 
 export function getIsQuotaExhausted(): boolean {
   return isQuotaExhausted;
+}
+
+/** Lets Gemini be tried again, e.g. after a different key was saved */
+export function resetQuotaFlag(): void {
+  isQuotaExhausted = false;
 }
 
 export interface TTSRequestOptions {
@@ -60,35 +65,27 @@ export async function synthesizeNarrationAudio(
   let errorMessage: string | undefined;
 
   try {
-    const res = await fetch('/api/tts/synthesize', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, voice, tonePrompt }),
-    });
+    const speech = await requestSpeech({ text, voice, tonePrompt });
 
-    const data = await res.json();
-
-    if (data.isQuotaExhausted) {
+    if (speech.isQuotaExhausted) {
       isQuotaExhausted = true;
       return {
         isGeminiTTS: false,
         isQuotaExhausted: true,
-        retryAfterSeconds: data.remainingCooldownSeconds,
-        errorMessage: data.message,
+        retryAfterSeconds: speech.retryAfterSeconds,
+        errorMessage: speech.errorMessage,
       };
     }
 
-    if (data.success && data.audioBase64) {
-      // Decode WAV base64
-      const pcmBytes = base64ToUint8Array(data.audioBase64);
-      const audioBuffer = await ctx.decodeAudioData(pcmBytes.buffer);
+    if (speech.wav) {
+      const audioBuffer = await ctx.decodeAudioData(speech.wav.slice().buffer);
       bufferCache.set(cacheKey, audioBuffer);
       if (options.ignoreQuotaFlag) isQuotaExhausted = false;
       return { buffer: audioBuffer, isGeminiTTS: true };
     }
-    errorMessage = data.error || data.message;
+    errorMessage = speech.errorMessage;
   } catch (err) {
-    console.warn('Backend TTS request error, switching to browser voice engine:', err);
+    console.warn('TTS request error, switching to browser voice engine:', err);
     errorMessage = err instanceof Error ? err.message : String(err);
   }
 

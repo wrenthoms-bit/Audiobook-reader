@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { BookConfig } from '../types';
 import { normalizeBookConfig } from '../../shared/bookConfig';
+import { parseUploadedBook } from '../utils/backend';
 import {
   UploadCloud,
   FileText,
@@ -78,20 +79,6 @@ export const BookUploadModal: React.FC<BookUploadModalProps> = ({
     setSelectedFile(file);
   };
 
-  // Convert File to base64
-  const fileToBase64 = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result as string;
-        const base64 = result.split(',')[1];
-        resolve(base64);
-      };
-      reader.onerror = (error) => reject(error);
-      reader.readAsDataURL(file);
-    });
-  };
-
   const handleProcessUpload = async () => {
     if (!selectedFile) return;
 
@@ -115,10 +102,8 @@ export const BookUploadModal: React.FC<BookUploadModalProps> = ({
         return;
       }
 
-      const base64Data = await fileToBase64(selectedFile);
       const isPdf = lowerName.endsWith('.pdf');
       const isMarkdown = lowerName.endsWith('.md') || lowerName.endsWith('.markdown');
-      const fileType = isPdf ? 'pdf' : isMarkdown ? 'markdown' : 'epub';
 
       setStatusMessage(
         isPdf
@@ -128,23 +113,7 @@ export const BookUploadModal: React.FC<BookUploadModalProps> = ({
           : 'Extracting EPUB chapter spine and narrative text...'
       );
 
-      const res = await fetch('/api/books/parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fileBase64: base64Data,
-          fileName: selectedFile.name,
-          fileType,
-        }),
-      });
-
-      const data = await res.json();
-
-      if (!res.ok || !data.success || !data.book) {
-        throw new Error(data.error || 'Failed to parse book content.');
-      }
-
-      const book = normalizeBookConfig(data.book, { fallbackTitle: selectedFile.name });
+      const book = normalizeBookConfig(await parseUploadedBook(selectedFile), { fallbackTitle: selectedFile.name });
       setStatusMessage(`Complete! Loaded ${book.chapters.length} chapters.`);
       setTimeout(() => {
         onBookLoaded(book);

@@ -9,7 +9,8 @@ import {
   VOICES,
   VOICE_DESCRIPTIONS,
   normalizeBookConfig,
-} from '../shared/bookConfig';
+} from './bookConfig';
+import { uint8ArrayToBase64 } from './encoding';
 
 /**
  * Strips HTML tags and decodes common entities
@@ -62,7 +63,7 @@ function textToParagraphs(text: string, chapterId: number): Paragraph[] {
 /**
  * Parses an EPUB file buffer into a structured Story object
  */
-export async function parseEpubBuffer(buffer: Buffer, fileName: string): Promise<BookConfig> {
+export async function parseEpubBuffer(buffer: Uint8Array, fileName: string): Promise<BookConfig> {
   const zip = await JSZip.loadAsync(buffer);
 
   // 1. Locate container.xml to find the root OPF file path
@@ -218,8 +219,8 @@ function stripMarkdown(markdown: string): string {
  * Parses a Markdown file buffer into a structured Story object, using top-level
  * (# or ##) headings as chapter breaks when present.
  */
-export function parseMarkdownBuffer(buffer: Buffer, fileName: string): BookConfig {
-  const rawMarkdown = buffer.toString('utf-8').replace(/\r\n/g, '\n');
+export function parseMarkdownBuffer(buffer: Uint8Array, fileName: string): BookConfig {
+  const rawMarkdown = new TextDecoder().decode(buffer).replace(/\r\n/g, '\n');
   const title = fileName.replace(/\.(md|markdown)$/i, '').replace(/[-_]/g, ' ');
 
   const lines = rawMarkdown.split('\n');
@@ -272,12 +273,12 @@ export function parseMarkdownBuffer(buffer: Buffer, fileName: string): BookConfi
 /**
  * Extracts raw text from PDF buffer using pdf-parse or fallback
  */
-export async function extractPdfText(buffer: Buffer): Promise<string> {
+export async function extractPdfText(buffer: Uint8Array): Promise<string> {
   try {
     const pdfModule = await import('pdf-parse');
     const PDFParse = (pdfModule as any).PDFParse || (pdfModule as any).default?.PDFParse;
     if (typeof PDFParse === 'function') {
-      const parser = new PDFParse({ data: buffer });
+      const parser = new PDFParse({ data: buffer.slice() }) // pdf.js takes ownership of the bytes it is given;
       if (typeof parser.load === 'function') {
         await parser.load();
       }
@@ -293,7 +294,7 @@ export async function extractPdfText(buffer: Buffer): Promise<string> {
   }
 
   // Fallback: extract ASCII string streams from PDF
-  const raw = buffer.toString('binary');
+  const raw = new TextDecoder('latin1').decode(buffer);
   const streamMatches = raw.match(/stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g);
   if (streamMatches) {
     let combined = '';
@@ -536,4 +537,99 @@ export function splitTextIntoProceduralChapters(rawText: string, _fileName: stri
   }
 
   return chapters;
+}
+
+export type BookFileType = 'pdf' | 'epub' | 'markdown';
+
+export function detectBookFileType(fileName: string): BookFileType | null {
+  if (/\.pdf$/i.test(fileName)) return 'pdf';
+  if (/\.epub$/i.test(fileName)) return 'epub';
+  if (/\.(md|markdown)$/i.test(fileName)) return 'markdown';
+  return null;
+}
+
+export interface ParsedBook {
+  book: BookConfig;
+  source: string;
+  message: string;
+}
+
+/**
+ * Turns an uploaded file into a book. PDFs and Markdown are structured with
+ * Gemini when a client is available, and split up procedurally otherwise.
+ */
+export async function parseBookFile(
+  bytes: Uint8Array,
+  fileName: string,
+  fileType: BookFileType,
+  ai: GoogleGenAI | null
+): Promise<ParsedBook> {
+  if (fileType === 'epub') {
+    const book = await parseEpubBuffer(bytes, fileName);
+    return { book, source: 'epub', message: `Successfully parsed EPUB into ${book.chapters.length} chapters.` };
+  }
+
+  if (fileType === 'markdown') {
+    if (ai) {
+      try {
+        const book = await structureBookWithGemini(ai, { text: new TextDecoder().decode(bytes) }, fileName);
+        return {
+          book,
+          source: 'gemini-markdown',
+          message: `Structured with Gemini into ${book.chapters.length} chapters.`,
+        };
+      } catch (err) {
+        console.warn('Gemini markdown structuring failed, using procedural markdown parsing:', err);
+      }
+    }
+    const book = parseMarkdownBuffer(bytes, fileName);
+    return {
+      book,
+      source: 'procedural-markdown',
+      message: `Parsed Markdown into ${book.chapters.length} chapters.`,
+    };
+  }
+
+  // PDF: with Gemini available, attempt direct multimodal document extraction
+  if (ai) {
+    try {
+      const book = await structureBookWithGemini(ai, { isPdf: true, base64: uint8ArrayToBase64(bytes) }, fileName);
+      return { book, source: 'gemini-pdf', message: `Structured with Gemini into ${book.chapters.length} chapters.` };
+    } catch (err) {
+      console.warn('Gemini direct PDF extraction failed, attempting fallback text parsing:', err);
+    }
+  }
+
+  // Fallback: extract text and optionally structure
+  let rawText = '';
+  try {
+    rawText = await extractPdfText(bytes);
+  } catch (err) {
+    console.warn('PDF text extraction error:', err);
+  }
+
+  if (rawText && ai) {
+    try {
+      const book = await structureBookWithGemini(ai, { text: rawText }, fileName);
+      return {
+        book,
+        source: 'gemini-text',
+        message: `Extracted and structured with Gemini into ${book.chapters.length} chapters.`,
+      };
+    } catch (err) {
+      console.warn('Gemini text structuring failed, proceeding with procedural formatting:', err);
+    }
+  }
+
+  const chapters = splitTextIntoProceduralChapters(rawText || 'Audiobook text imported from PDF.', fileName);
+  return {
+    book: normalizeBookConfig({
+      title: fileName.replace(/\.pdf$/i, '').replace(/[-_]/g, ' '),
+      subtitle: 'Imported PDF Document',
+      description: 'Audiobook ready for real-time Gemini Pro TTS narration.',
+      chapters,
+    }),
+    source: 'procedural-pdf',
+    message: `Parsed PDF into ${chapters.length} audio sections.`,
+  };
 }
