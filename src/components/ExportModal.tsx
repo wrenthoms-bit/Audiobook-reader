@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookConfig, Chapter, AmbientSettings } from '../types';
 import { resolveTonePrompt, titleText, toneLabel } from '../../shared/bookConfig';
 import { atmosphericEngine } from '../utils/ambientEngine';
@@ -38,6 +38,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [audioDuration, setAudioDuration] = useState<number | null>(null);
   const [masteredBuffer, setMasteredBuffer] = useState<AudioBuffer | null>(null);
   const [masteredBaseName, setMasteredBaseName] = useState('');
+
+  // A finished file no longer matches once what it was made from has changed
+  const exportedChapterId = exportScope === 'current' ? currentChapter.id : null;
+  useEffect(() => {
+    setDownloadUrl(null);
+    setMasteredBuffer(null);
+    setProgressText('');
+  }, [book, settings, exportedChapterId]);
 
   if (!isOpen) return null;
 
